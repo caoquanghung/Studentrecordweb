@@ -60,3 +60,21 @@ export async function flushTelemetry(attemptId: string, controlVersion: number) 
 export async function purgeTelemetryQueue(attemptId: string) {
   return serialized(attemptId, () => del(queueKey(attemptId)));
 }
+
+/**
+ * Sends every queued event, one bounded batch at a time, until the queue is empty.
+ * A single `flushTelemetry` sends at most 100 events, so a backlog would otherwise
+ * leave the final `video_ended` unsent. Stops after `maxBatches` or when the server
+ * accepts nothing from a batch, and returns the highest acknowledged sequence.
+ */
+export async function flushAllTelemetry(attemptId: string, controlVersion: number, maxBatches = 50) {
+  let acknowledged = 0;
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const queue = await readTelemetryQueue(attemptId);
+    if (!queue.length) return acknowledged;
+    const accepted = await flushTelemetry(attemptId, controlVersion);
+    if (accepted < queue[0].sequence) throw new Error('Telemetry synchronization made no progress.');
+    acknowledged = Math.max(acknowledged, accepted);
+  }
+  throw new Error('Telemetry backlog exceeded the synchronization limit.');
+}

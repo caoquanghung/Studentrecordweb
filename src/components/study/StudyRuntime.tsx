@@ -6,7 +6,12 @@ import { useRouter } from 'next/navigation';
 import { Icon } from '@/components/ui/Icon';
 import { StudyApiError, studyClient } from '@/lib/study/client';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
-import { enqueueTelemetry, flushTelemetry, purgeTelemetryQueue } from '@/lib/study/telemetry-client';
+import {
+  enqueueTelemetry,
+  flushAllTelemetry,
+  flushTelemetry,
+  purgeTelemetryQueue,
+} from '@/lib/study/telemetry-client';
 import {
   clearPreparedPackage,
   getPreparedVideoUrl,
@@ -22,6 +27,25 @@ type Authority = { attemptId: string; controlVersion: number };
 
 /** Start buffering the next video this many seconds before the current one ends. */
 const PRELOAD_LEAD_SECONDS = 30;
+
+/**
+ * Retries transient failures (network, 5xx, 429) with exponential backoff: about 15 s
+ * over 5 tries, which the 5 s heartbeat keeps inside the server lease. Business errors
+ * (4xx) and local failures are not retried. `stopped` aborts once the attempt is invalid.
+ */
+async function retryTransient<T>(operation: () => Promise<T>, stopped: () => boolean, tries = 5) {
+  let delayMs = 1000;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (cause) {
+      const transient = cause instanceof StudyApiError && cause.transient;
+      if (!transient || attempt >= tries || stopped()) throw cause;
+      await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs * 2, 8000);
+    }
+  }
+}
 
 export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceMode }) {
   const router = useRouter();
@@ -337,15 +361,28 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       });
       return;
     }
+    const stopped = () => phaseRef.current === 'invalid';
     try {
-      const ack = await flushTelemetry(authority.attemptId, authority.controlVersion);
+      // Drain the whole queue (not one 100-event batch) so the final video_ended reaches the server.
+      const ack = await retryTransient(() => flushAllTelemetry(authority.attemptId, authority.controlVersion), stopped);
       acknowledgedRef.current = Math.max(acknowledgedRef.current, ack);
-      const next = await studyClient.videoComplete(authority.attemptId, authority.controlVersion);
+      const next = await retryTransient(() => studyClient.videoComplete(authority.attemptId, authority.controlVersion), stopped);
       setStatus(next);
       transition('post-study');
     } catch {
-      await invalidate('telemetry-sync-failed');
+      if (!stopped()) await invalidate('telemetry-sync-failed');
     }
+  }
+
+  /** Leaves strict mode after the server has confirmed completion. */
+  async function finishCompleted(next: StudyStatus, attemptId: string) {
+    armedRef.current = false;
+    clearBufferingTimer();
+    await purgeTelemetryQueue(attemptId).catch(() => undefined);
+    clearPreparedPackage();
+    setStatus(next);
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+    router.replace('/study/complete');
   }
 
   async function submitPostStudy(answers: Record<string, unknown>, timing: Record<string, unknown>) {
@@ -353,31 +390,33 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     if (!authority) return;
     setBusy(true);
     setError('');
+    const stopped = () => phaseRef.current === 'invalid';
     try {
       await record('post_study_submitted');
-      if (phaseRef.current === 'invalid') return;
-      await studyClient.postStudy(
+      if (stopped()) return;
+      // Each step is idempotent on the server, so transient failures are retried in place.
+      await retryTransient(() => studyClient.postStudy(
         authority.attemptId,
         authority.controlVersion,
         answers,
         true,
         timing,
-      );
-      const ack = await flushTelemetry(authority.attemptId, authority.controlVersion);
+      ), stopped);
+      const ack = await retryTransient(() => flushAllTelemetry(authority.attemptId, authority.controlVersion), stopped);
       acknowledgedRef.current = Math.max(acknowledgedRef.current, ack);
-      const complete = await studyClient.complete(
+      const complete = await retryTransient(() => studyClient.complete(
         authority.attemptId,
         authority.controlVersion,
         acknowledgedRef.current,
-      );
-      armedRef.current = false;
-      clearBufferingTimer();
-      await purgeTelemetryQueue(authority.attemptId);
-      clearPreparedPackage();
-      setStatus(complete);
-      if (document.fullscreenElement) await document.exitFullscreen();
-      router.replace('/study/complete');
+      ), stopped);
+      await finishCompleted(complete, authority.attemptId);
     } catch (cause) {
+      // A completion whose response was lost looks like a failure here; trust the server state.
+      const latest = await studyClient.status().catch(() => null);
+      if (latest?.completed) {
+        await finishCompleted(latest, authority.attemptId);
+        return;
+      }
       setError(cause instanceof Error ? cause.message : 'Không thể hoàn tất study.');
     } finally {
       setBusy(false);

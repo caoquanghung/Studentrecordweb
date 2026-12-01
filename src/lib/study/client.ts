@@ -1,6 +1,7 @@
 'use client';
 
 import type { SourceMode, StudyPackageDescriptor, StudyStatus, TelemetryEvent } from '@/types/study';
+import { studyErrorMessage } from './error-messages';
 
 export class StudyApiError extends Error {
   constructor(
@@ -9,6 +10,11 @@ export class StudyApiError extends Error {
     message: string,
   ) {
     super(message);
+  }
+
+  /** Network failures, server errors and rate limits may succeed on retry; 4xx business errors will not. */
+  get transient() {
+    return this.status === 0 || this.status === 429 || this.status >= 500;
   }
 }
 
@@ -23,7 +29,7 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
       cache: 'no-store',
     });
   } catch {
-    throw new StudyApiError(0, 'NETWORK_ERROR', 'Không thể kết nối với máy chủ study.');
+    throw new StudyApiError(0, 'NETWORK_ERROR', studyErrorMessage('NETWORK_ERROR'));
   }
 
   const body = await response.json().catch(() => ({})) as {
@@ -32,11 +38,10 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     code?: string;
   };
   if (!response.ok) {
-    throw new StudyApiError(
-      response.status,
-      body.code ?? 'REQUEST_FAILED',
-      body.error ?? 'Không thể hoàn tất yêu cầu.',
-    );
+    const code = body.code ?? (response.status >= 500 ? 'INTERNAL_ERROR' : `HTTP_${response.status}`);
+    // The English server text stays in the browser console for support; participants see Vietnamese.
+    if (body.error) console.warn(`Study API ${code}: ${body.error}`);
+    throw new StudyApiError(response.status, code, studyErrorMessage(code));
   }
   return (body.data ?? body) as T;
 }

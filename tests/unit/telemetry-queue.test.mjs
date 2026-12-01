@@ -36,7 +36,7 @@ function fixture(acceptedThrough = Number.MAX_SAFE_INTEGER) {
           studyClient: {
             events: async (attemptId, controlVersion, events) => {
               sent.push({ attemptId, controlVersion, events });
-              return { acceptedThrough };
+              return { acceptedThrough: typeof acceptedThrough === 'function' ? acceptedThrough(events) : acceptedThrough };
             },
           },
         };
@@ -121,4 +121,23 @@ test('bounds each network flush to 100 events and retains the rest', async () =>
     JSON.parse(JSON.stringify(await api.readTelemetryQueue('attempt-c'))).map((item) => item.sequence),
     [101, 102, 103, 104, 105],
   );
+});
+
+test('flushAllTelemetry drains a backlog larger than one batch so the final event is sent', async () => {
+  const { api, sent } = fixture((events) => events.at(-1).sequence);
+  for (let sequence = 1; sequence <= 250; sequence += 1) {
+    await api.enqueueTelemetry('attempt-backlog', event(`e${sequence}`, sequence));
+  }
+  assert.equal(await api.flushAllTelemetry('attempt-backlog', 3), 250);
+  assert.deepEqual(sent.map((batch) => batch.events.length), [100, 100, 50]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await api.readTelemetryQueue('attempt-backlog'))), []);
+  assert.equal(await api.flushAllTelemetry('attempt-backlog', 3), 0, 'an empty queue sends nothing');
+  assert.equal(sent.length, 3);
+});
+
+test('flushAllTelemetry stops instead of looping when the server accepts nothing', async () => {
+  const { api, sent } = fixture(0);
+  await api.enqueueTelemetry('attempt-stuck', event('a', 1));
+  await assert.rejects(() => api.flushAllTelemetry('attempt-stuck', 1), /no progress/);
+  assert.equal(sent.length, 1);
 });
