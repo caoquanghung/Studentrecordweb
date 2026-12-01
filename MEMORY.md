@@ -88,6 +88,9 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Invalidation reasons are retained:** they are stored and exported (for example `page-hidden`, `window-blurred`). Retention is still owner review item R-02.
 - **Demo E2E vs `.env.local`:** since `.env.local` gained Clerk keys, `npm run test:e2e` hangs (the dev server goes through Clerk instead of demo mode). Empty values in `process.env` win over `.env.local`, so run demo mode with `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY= CLERK_SECRET_KEY= DATABASE_URL=`; the Playwright config does not do this yet.
 - **Local runs hit production:** `.env.local` points at the production database and does not set `STUDY_ASSIGNMENT_MODE`, so a plain `npm run dev` writes real data and uses the development stub selector. Use a Neon branch and `STUDY_ASSIGNMENT_MODE=configured` for realistic tests.
+- **Hot path identity:** heartbeat and telemetry routes use `runSessionApi` / `getSessionContext` (session only). Do not move them back to `runApi`: that path calls Clerk `users.getUser` and writes `app_users`/`invitations`/`participants` on every request, which risks Clerk rate limits with many concurrent participants.
+- **Readiness TTL:** server readiness evidence lasts 120 s; `StudyRuntime.start()` refreshes it after entering fullscreen. Demo mode ignores the TTL, so demo runs cannot reveal TTL regressions.
+- **Testing unload in demo E2E:** demo identity comes from the `x-studentweb-demo-email` header that Playwright injects; `keepalive` requests sent while a page unloads do not carry it (and Playwright does not report them). Test unload invalidation with the default `student.demo@example.com` identity.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps

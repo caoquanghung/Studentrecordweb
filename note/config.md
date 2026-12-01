@@ -177,7 +177,8 @@ These are implemented defaults in [config.ts](../src/lib/study/config.ts), excep
 | `STUDY_CONNECTION_TIMEOUT_SECONDS` | `20` | Server lease expiry after lost contact |
 | `STUDY_TELEMETRY_FLUSH_SECONDS` | `5` | Queued event synchronization cadence |
 | `STUDY_PLAYBACK_SAMPLE_SECONDS` | `1` | Playback checkpoint interval |
-| `STUDY_MAX_BUFFERING_SECONDS` | `5` | Maximum continuous buffering before invalidation |
+| `STUDY_MAX_BUFFERING_SECONDS` | `5` | Maximum continuous mid-playback buffering before invalidation |
+| `STUDY_MAX_STARTUP_SECONDS` | `15` | Maximum wait for a video's first frames before invalidation |
 | `STUDY_READINESS_TTL_SECONDS` | `120` | Preparation result lifetime |
 | `STUDY_READINESS_SAMPLE_BYTES` | `1048576` | Representative network probe size |
 | `STUDY_READINESS_TIMEOUT_SECONDS` | `15` | Network probe timeout |
