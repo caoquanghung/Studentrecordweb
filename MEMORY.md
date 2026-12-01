@@ -86,6 +86,8 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Failed invitation delivery:** an invitation in `send_failed` cannot bootstrap, even though the email is authorized.
 - **Prepared ZIP is per tab:** it lives in a module variable, so a reload requires importing the ZIP again.
 - **Invalidation reasons are retained:** they are stored and exported (for example `page-hidden`, `window-blurred`). Retention is still owner review item R-02.
+- **Demo E2E vs `.env.local`:** since `.env.local` gained Clerk keys, `npm run test:e2e` hangs (the dev server goes through Clerk instead of demo mode). Empty values in `process.env` win over `.env.local`, so run demo mode with `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY= CLERK_SECRET_KEY= DATABASE_URL=`; the Playwright config does not do this yet.
+- **Local runs hit production:** `.env.local` points at the production database and does not set `STUDY_ASSIGNMENT_MODE`, so a plain `npm run dev` writes real data and uses the development stub selector. Use a Neon branch and `STUDY_ASSIGNMENT_MODE=configured` for realistic tests.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps
