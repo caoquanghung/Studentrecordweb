@@ -332,7 +332,8 @@ export async function saveReadiness(context: AuthContext, sourceMode: SourceMode
     const requiredMbps = Math.max(config.minimumStreamMbps, mediaRequirement);
     if (!Number.isFinite(measuredMbps) || measuredMbps < requiredMbps
       || number(metrics.sampleBytes) < 65_536
-      || text(metrics.testedVideoId) !== status.combination?.videos[0]?.id) {
+      || text(metrics.testedVideoId) !== status.combination?.videos[0]?.id
+      || number(metrics.reachableVideoCount) !== (status.combination?.videos.length ?? 0)) {
       throw new StudyError(422, 'READINESS_EVIDENCE_INVALID', 'The streaming readiness evidence does not meet the configured policy.');
     }
   }

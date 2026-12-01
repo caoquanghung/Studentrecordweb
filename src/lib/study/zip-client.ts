@@ -48,9 +48,15 @@ function safePath(value: unknown) {
   return value;
 }
 
+/** Container type without parameters: `video/mp4; codecs="…"` becomes `video/mp4`. */
+function baseMimeType(mimeType: string) {
+  return mimeType.split(';')[0].trim().toLowerCase();
+}
+
 function extensionFor(mimeType: string) {
-  if (mimeType === 'video/webm') return 'webm';
-  if (mimeType === 'video/ogg') return 'ogv';
+  const base = baseMimeType(mimeType);
+  if (base === 'video/webm') return 'webm';
+  if (base === 'video/ogg') return 'ogv';
   return 'mp4';
 }
 
@@ -118,7 +124,7 @@ function validateManifest(imported: StudyPackageManifest, expected: StudyPackage
       || video.mimeType !== target.mimeType) {
       throw new Error('Thứ tự hoặc metadata video trong ZIP không khớp assignment.');
     }
-    if (!SUPPORTED_MIME_TYPES.has(video.mimeType)) throw new Error(`Định dạng ${video.mimeType} chưa được hỗ trợ.`);
+    if (!SUPPORTED_MIME_TYPES.has(baseMimeType(video.mimeType))) throw new Error(`Định dạng ${video.mimeType} chưa được hỗ trợ.`);
   });
 }
 
