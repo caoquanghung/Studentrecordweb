@@ -9,6 +9,7 @@ import type {
 import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
+import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 
 interface DemoParticipant {
   id: string;
@@ -50,13 +51,13 @@ const demoCombinations: Combination[] = [
     videos: [
       {
         id: '11111111-1111-4111-8111-111111111101', sequence: 0,
-        title: 'Introduction to HCI', durationSeconds: 30,
+        title: 'Introduction to HCI', durationSeconds: 5,
         storageUrl: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
         mimeType: 'video/mp4',
       },
       {
         id: '11111111-1111-4111-8111-111111111102', sequence: 1,
-        title: 'Evaluating Interactive Systems', durationSeconds: 30,
+        title: 'Evaluating Interactive Systems', durationSeconds: 5,
         storageUrl: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
         mimeType: 'video/mp4',
       },
@@ -74,7 +75,7 @@ const demoCombinations: Combination[] = [
     videos: [
       {
         id: '22222222-2222-4222-8222-222222222201', sequence: 0,
-        title: 'Human-Centered Design', durationSeconds: 30,
+        title: 'Human-Centered Design', durationSeconds: 5,
         storageUrl: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
         mimeType: 'video/mp4',
       },
@@ -339,6 +340,23 @@ export function demoInvalidate(email: string, attemptId: string, controlVersion:
   return { retryEligible: eligible, reason, assignment: clone(item.assignment), attempt: clone(attempt) };
 }
 
+/** Same contiguous-viewing rule as the database path (see viewing-coverage.ts). */
+export function demoAssertViewingCoverage(email: string, attemptId: string) {
+  const item = participant(email);
+  const combination = combinationFor(item);
+  if (!combination || item.attempt?.id !== attemptId) return;
+  const result = verifyViewingCoverage(
+    combination.videos.map((video) => ({ videoId: video.id, sequence: video.sequence, durationSeconds: video.durationSeconds })),
+    item.telemetry
+      .filter((event) => event.eventType === 'playback_checkpoint' && typeof event.payload.mediaTime === 'number')
+      .map((event) => ({ sequence: event.sequence, videoId: String(event.payload.videoId), mediaTime: Number(event.payload.mediaTime) })),
+    getStudyConfig().maxCoverageGapSeconds ?? 5,
+  );
+  if (!result.ok) {
+    throw new StudyError(409, 'VIEWING_COVERAGE_INCOMPLETE', `Playback coverage for video ${result.videoId} failed (${result.problem}).`);
+  }
+}
+
 export function demoComplete(email: string, attemptId: string, controlVersion: number, acknowledgedSequence: number) {
   const { item, attempt } = currentAttempt(email, attemptId, controlVersion);
   if (attempt.status === 'completed' && item.assignment?.status === 'completed') {
@@ -348,6 +366,7 @@ export function demoComplete(email: string, attemptId: string, controlVersion: n
   if (attempt.status !== 'post_study' || !combination || attempt.currentVideoSequence < combination.videos.length) {
     throw new StudyError(409, 'VIEWING_INCOMPLETE', 'All videos must finish before completion.');
   }
+  demoAssertViewingCoverage(email, attemptId);
   if (!item.postStudy) throw new StudyError(409, 'POST_STUDY_REQUIRED', 'Submit the post-study form first.');
   const accepted = new Set(item.telemetry.map((event) => event.sequence));
   let acceptedThrough = 0;

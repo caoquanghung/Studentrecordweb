@@ -369,8 +369,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       const next = await retryTransient(() => studyClient.videoComplete(authority.attemptId, authority.controlVersion), stopped);
       setStatus(next);
       transition('post-study');
-    } catch {
-      if (!stopped()) await invalidate('telemetry-sync-failed');
+    } catch (cause) {
+      if (stopped()) return;
+      // The server rejects post-study when checkpoints show a gap in viewing (spec §10.3).
+      const coverage = cause instanceof StudyApiError && cause.code === 'VIEWING_COVERAGE_INCOMPLETE';
+      await invalidate(coverage ? 'coverage-incomplete' : 'telemetry-sync-failed');
     }
   }
 

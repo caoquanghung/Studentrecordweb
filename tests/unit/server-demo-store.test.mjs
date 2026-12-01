@@ -29,6 +29,17 @@ const selectorSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 
+const coverageSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/viewing-coverage.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadCoverage() {
+  const exported = { exports: {} };
+  vm.runInNewContext(coverageSource, { module: exported, exports: exported.exports, Number, Math });
+  return exported.exports;
+}
+
 function loadSelector() {
   const exported = { exports: {} };
   vm.runInNewContext(selectorSource, { module: exported, exports: exported.exports });
@@ -61,6 +72,7 @@ function fixture() {
       }
       if (name === '@/lib/study/errors') return { StudyError };
       if (name === '@/lib/study/assignment-selector') return loadSelector();
+      if (name === '@/lib/study/viewing-coverage') return loadCoverage();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -164,6 +176,15 @@ test('invalidating purges attempt telemetry but preserves questionnaires and ret
   );
 });
 
+/** Checkpoints every second over a 5 s fixture video, then its video_ended event. */
+function watched(videoId, videoSequence, firstSequence) {
+  const events = [0, 1, 2, 3, 4, 5].map((mediaTime, index) => event(
+    `${videoId}-cp-${mediaTime}`, firstSequence + index, 'playback_checkpoint', { videoId, mediaTime },
+  ));
+  events.push(event(`${videoId}-end`, firstSequence + 6, 'video_ended', { videoId, videoSequence }));
+  return events;
+}
+
 test('completes once only after all fixture videos and post-study are present', () => {
   const api = fixture();
   const email = 'student.demo@example.com';
@@ -173,23 +194,37 @@ test('completes once only after all fixture videos and post-study are present', 
   api.demoReadiness(email, 'stream', {});
   const attempt = api.demoStart(email, 'stream');
   api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [
-    event('video-0', 1, 'video_ended', {
-      videoId: '11111111-1111-4111-8111-111111111101', videoSequence: 0,
-    }),
-    event('video-1', 2, 'video_ended', {
-      videoId: '11111111-1111-4111-8111-111111111102', videoSequence: 1,
-    }),
+    ...watched('11111111-1111-4111-8111-111111111101', 0, 1),
+    ...watched('11111111-1111-4111-8111-111111111102', 1, 8),
   ]);
-  assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 2), expectCode('POST_STUDY_REQUIRED'));
+  assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 14), expectCode('POST_STUDY_REQUIRED'));
   api.demoSavePostStudy(email, { understanding: 6 }, true);
   api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [
-    event('post-study', 3, 'post_study_submitted'),
+    event('post-study', 15, 'post_study_submitted'),
   ]);
 
-  assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 2), expectCode('SYNC_PENDING'));
-  const completed = api.demoComplete(email, attempt.id, attempt.controlVersion, 3);
+  assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 14), expectCode('SYNC_PENDING'));
+  const completed = api.demoComplete(email, attempt.id, attempt.controlVersion, 15);
   assert.equal(completed.completed, true);
   assert.equal(completed.attempt.status, 'completed');
   assert.equal(completed.assignment.status, 'completed');
-  assert.equal(api.demoComplete(email, attempt.id, attempt.controlVersion, 3).completed, true);
+  assert.equal(api.demoComplete(email, attempt.id, attempt.controlVersion, 15).completed, true);
+});
+
+test('refuses completion when checkpoints do not cover every video', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  api.demoAssign(email);
+  api.demoReadiness(email, 'stream', {});
+  const attempt = api.demoStart(email, 'stream');
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [
+    ...watched('11111111-1111-4111-8111-111111111101', 0, 1),
+    event('skip-end', 8, 'video_ended', { videoId: '11111111-1111-4111-8111-111111111102', videoSequence: 1 }),
+  ]);
+  assert.throws(() => api.demoAssertViewingCoverage(email, attempt.id), expectCode('VIEWING_COVERAGE_INCOMPLETE'));
+  api.demoSavePostStudy(email, { understanding: 6 }, true);
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [event('post-study', 9, 'post_study_submitted')]);
+  assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 9), expectCode('VIEWING_COVERAGE_INCOMPLETE'));
 });

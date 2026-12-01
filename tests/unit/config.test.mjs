@@ -52,6 +52,7 @@ test('uses one configurable reservation policy without coupling it to liveness',
       playbackSampleSeconds: 1,
       maxBufferingSeconds: 5,
       maxStartupSeconds: 15,
+      maxCoverageGapSeconds: 5,
       readinessTtlSeconds: 120,
       readinessSampleBytes: 1048576,
       readinessTimeoutSeconds: 15,
@@ -83,6 +84,9 @@ test('rejects malformed durations and a timeout that cannot outlive a heartbeat'
     });
     assert.throws(() => getStudyConfig(), /must be greater than the heartbeat interval/);
   }
+
+  const coarseGap = loadConfig({ NODE_ENV: 'test', STUDY_PLAYBACK_SAMPLE_SECONDS: '5', STUDY_MAX_COVERAGE_GAP_SECONDS: '5' });
+  assert.throws(() => coarseGap.getStudyConfig(), /must be greater than the playback sample interval/);
 
   const invalidRatio = loadConfig({ NODE_ENV: 'test', STUDY_MIN_PLAYBACK_RATIO: '1.1' });
   assert.throws(() => invalidRatio.getStudyConfig(), /must be at most 1/);

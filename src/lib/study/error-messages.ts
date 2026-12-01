@@ -30,6 +30,7 @@ const MESSAGES: Record<string, string> = {
   STALE_CONTROL: 'Phiên này đang được điều khiển ở tab khác hoặc đã cũ. Hãy đóng các tab khác và quay lại trang chính.',
   VIEWING_INCOMPLETE: 'Máy chủ chưa xác nhận bạn đã xem đủ các video.',
   VIEWING_ORDER_INVALID: 'Thứ tự xem video không hợp lệ.',
+  VIEWING_COVERAGE_INCOMPLETE: 'Máy chủ không xác nhận được bạn đã xem liên tục toàn bộ video. Phiên này cần được xem lại từ đầu.',
   SYNC_PENDING: 'Dữ liệu phiên xem chưa đồng bộ xong. Vui lòng bấm gửi lại.',
   POST_STUDY_REQUIRED: 'Câu trả lời khảo sát cuối chưa được lưu. Vui lòng bấm gửi lại.',
   POST_STUDY_LOCKED: 'Khảo sát cuối không còn mở cho phiên này.',

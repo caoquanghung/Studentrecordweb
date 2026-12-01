@@ -9,6 +9,8 @@ export interface StudyConfig {
   maxBufferingSeconds: number;
   /** Grace before a video's first frame; separate from the mid-playback stall limit. */
   maxStartupSeconds: number;
+  /** Largest forward jump between playback checkpoints that still counts as contiguous viewing. */
+  maxCoverageGapSeconds: number;
   readinessTtlSeconds: number;
   readinessSampleBytes: number;
   readinessTimeoutSeconds: number;
@@ -54,6 +56,12 @@ export function getStudyConfig(): StudyConfig {
     throw new Error('Production requires STUDY_ASSIGNMENT_MODE=configured.');
   }
 
+  const playbackSampleSeconds = positiveInteger('STUDY_PLAYBACK_SAMPLE_SECONDS', 1);
+  const maxCoverageGapSeconds = positiveNumber('STUDY_MAX_COVERAGE_GAP_SECONDS', 5);
+  if (maxCoverageGapSeconds <= playbackSampleSeconds) {
+    throw new Error('STUDY_MAX_COVERAGE_GAP_SECONDS must be greater than the playback sample interval.');
+  }
+
   const minimumPlaybackRatio = positiveNumber('STUDY_MIN_PLAYBACK_RATIO', 0.9);
   if (minimumPlaybackRatio > 1) throw new Error('STUDY_MIN_PLAYBACK_RATIO must be at most 1.');
 
@@ -62,9 +70,10 @@ export function getStudyConfig(): StudyConfig {
     heartbeatIntervalSeconds,
     connectionTimeoutSeconds,
     telemetryFlushSeconds: positiveInteger('STUDY_TELEMETRY_FLUSH_SECONDS', 5),
-    playbackSampleSeconds: positiveInteger('STUDY_PLAYBACK_SAMPLE_SECONDS', 1),
+    playbackSampleSeconds,
     maxBufferingSeconds: positiveInteger('STUDY_MAX_BUFFERING_SECONDS', 5),
     maxStartupSeconds: positiveInteger('STUDY_MAX_STARTUP_SECONDS', 15),
+    maxCoverageGapSeconds,
     readinessTtlSeconds: positiveInteger('STUDY_READINESS_TTL_SECONDS', 120),
     readinessSampleBytes: positiveInteger('STUDY_READINESS_SAMPLE_BYTES', 1_048_576),
     readinessTimeoutSeconds: positiveInteger('STUDY_READINESS_TIMEOUT_SECONDS', 15),

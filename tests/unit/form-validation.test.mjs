@@ -85,3 +85,16 @@ test('completion acknowledgments must be positive safe integers', () => {
     assert.throws(() => acknowledgedSequence(value), (cause) => cause.code === 'INVALID_ACKNOWLEDGMENT');
   }
 });
+
+test('playback checkpoints must carry a video UUID and a finite, non-negative media time', () => {
+  const { telemetryEvents } = exported.exports;
+  const checkpoint = (payload) => [{
+    eventId: '00000000-0000-4000-8000-0000000000c1', sequence: 1, eventType: 'playback_checkpoint',
+    clientWallTime: new Date().toISOString(), clientMonotonicMs: 10, payload,
+  }];
+  const videoId = '11111111-1111-4111-8111-111111111101';
+  assert.equal(telemetryEvents(checkpoint({ videoId, mediaTime: 12.5 })).length, 1);
+  for (const payload of [{ mediaTime: 1 }, { videoId, mediaTime: -1 }, { videoId, mediaTime: '3' }, { videoId }]) {
+    assert.throws(() => telemetryEvents(checkpoint(payload)), (cause) => cause.code === 'INVALID_EVENT' || cause.code === 'INVALID_REQUEST');
+  }
+});

@@ -6,6 +6,7 @@ import type { AuthContext, SessionContext } from '@/lib/auth';
 import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
+import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import * as demo from '@/lib/study/demo-store';
 import type {
   Assignment,
@@ -366,6 +367,7 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     playbackSampleSeconds: config.playbackSampleSeconds,
     maxBufferingSeconds: config.maxBufferingSeconds,
     maxStartupSeconds: config.maxStartupSeconds,
+    maxCoverageGapSeconds: config.maxCoverageGapSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,
@@ -498,6 +500,49 @@ export async function savePostStudy(context: AuthContext, attemptId: string, con
   return rows[0];
 }
 
+/**
+ * Rejects post-study and completion unless playback checkpoints show contiguous viewing of
+ * every assigned video (spec §10.3). Scoped to the participant's own attempt; an unknown
+ * attempt is left to the lifecycle functions, which report it with their own error.
+ */
+async function assertViewingCoverage(pid: string, attemptId: string) {
+  const sql = getDb();
+  const attempts = await sql`SELECT t.assignment_id, t.policy_snapshot FROM attempts t
+    JOIN assignments a ON a.id = t.assignment_id
+    WHERE t.id = ${attemptId}::uuid AND a.participant_id = ${pid}::uuid LIMIT 1;`;
+  if (!attempts[0]) return;
+  const [videos, checkpoints] = await Promise.all([
+    sql`SELECT cv.video_id, cv.sequence, cv.duration_seconds FROM combination_videos cv
+      JOIN assignments a ON a.combination_id = cv.combination_id AND a.combination_version = cv.combination_version
+      WHERE a.id = ${text(attempts[0].assignment_id)}::uuid ORDER BY cv.sequence;`,
+    sql`SELECT sequence, payload->>'videoId' AS video_id, (payload->>'mediaTime')::float8 AS media_time
+      FROM telemetry_events WHERE attempt_id = ${attemptId}::uuid AND event_type = 'playback_checkpoint'
+        AND jsonb_typeof(payload->'mediaTime') = 'number' ORDER BY sequence;`,
+  ]);
+  const snapshotGap = number(jsonObject(attempts[0].policy_snapshot).maxCoverageGapSeconds);
+  const result = verifyViewingCoverage(
+    videos.map((row) => ({ videoId: text(row.video_id), sequence: number(row.sequence), durationSeconds: number(row.duration_seconds) })),
+    checkpoints.map((row) => ({ sequence: number(row.sequence), videoId: text(row.video_id), mediaTime: number(row.media_time) })),
+    snapshotGap > 0 ? snapshotGap : getStudyConfig().maxCoverageGapSeconds,
+  );
+  if (!result.ok) {
+    throw new StudyError(409, 'VIEWING_COVERAGE_INCOMPLETE',
+      `Playback coverage for video ${result.videoId} failed (${result.problem} at ${result.mediaTime.toFixed(1)} s).`);
+  }
+}
+
+/** Confirms the server opened post-study for this attempt and that viewing coverage is complete. */
+export async function confirmViewingComplete(context: AuthContext, attemptId: string, controlVersion: number) {
+  const status = await getStatus(context);
+  if (status.attempt?.id !== attemptId || status.attempt.controlVersion !== controlVersion
+    || status.attempt.status !== 'post_study') {
+    throw new StudyError(409, 'VIEWING_INCOMPLETE', 'All assigned videos must finish before post-study.');
+  }
+  if (context.demo) demo.demoAssertViewingCoverage(context.email, attemptId);
+  else await assertViewingCoverage(status.participantId ?? '', attemptId);
+  return status;
+}
+
 export async function invalidateAttempt(context: AuthContext, attemptId: string, controlVersion: number, reason: string) {
   if (context.demo) return demo.demoInvalidate(context.email, attemptId, controlVersion, reason);
   const pid = await participantId(context);
@@ -512,6 +557,7 @@ export async function invalidateAttempt(context: AuthContext, attemptId: string,
 export async function completeAttempt(context: AuthContext, attemptId: string, controlVersion: number, acknowledgedSequence: number) {
   if (context.demo) return demo.demoComplete(context.email, attemptId, controlVersion, acknowledgedSequence);
   const pid = await participantId(context);
+  await assertViewingCoverage(pid, attemptId);
   const sql = getDb();
   const rows = await sql`SELECT complete_study_attempt(${pid}::uuid, ${attemptId}::uuid,
     ${controlVersion}, ${acknowledgedSequence}) AS result;`;

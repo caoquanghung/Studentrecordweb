@@ -114,6 +114,13 @@ export function telemetryEvents(value: unknown): TelemetryEvent[] {
         throw new StudyError(422, 'INVALID_EVENT', 'Video sequence is invalid.');
       }
     }
+    // Checkpoints are the evidence for contiguous viewing coverage, so their shape is strict.
+    if (item.eventType === 'playback_checkpoint') {
+      requireUuid(payload.videoId, 'videoId');
+      if (typeof payload.mediaTime !== 'number' || !Number.isFinite(payload.mediaTime) || payload.mediaTime < 0) {
+        throw new StudyError(422, 'INVALID_EVENT', 'Checkpoint media time is invalid.');
+      }
+    }
     return {
       eventId, sequence: Number(item.sequence), eventType: item.eventType,
       clientWallTime: item.clientWallTime, clientMonotonicMs: item.clientMonotonicMs, payload,
