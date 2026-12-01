@@ -20,6 +20,12 @@ Core constraints:
 
 Run meaningful policy, database race, browser lifecycle, build, and lint checks for the affected area. Do not apply migrations to an unknown database automatically.
 
+Persistent memory:
+
+- On startup, read `MEMORY.md` for the current phase, environment state, gotchas, and next steps.
+- After a milestone, decision, or discovered bug, update `MEMORY.md`. Also update the affected rows in `document/implementation-status.md` when code changes what is implemented.
+- This repository is public. Never write secrets, credentials, or participant data into `MEMORY.md` or any tracked file.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

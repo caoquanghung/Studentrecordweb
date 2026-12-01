@@ -1,6 +1,6 @@
 # Student Web Configuration Guide
 
-Updated: 2026-11-10 (Asia/Ho_Chi_Minh).
+Updated: 2026-12-01 (Asia/Ho_Chi_Minh). Clerk status re-verified on this date; other rows unchanged since 2026-11-10.
 
 This guide describes the existing deployment and the configuration still needed. The status below reflects the setup verified on this date. Detailed resource and deployment identifiers are recorded in [vercel-deployment.md](vercel-deployment.md).
 
@@ -17,15 +17,17 @@ This guide describes the existing deployment and the configuration still needed.
 | Database schema | Done | `0001_initial_study` applied; schema and lifecycle indexes verified |
 | Application URL variable | Done | `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` in Production |
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
-| Clerk | Pending | Publishable and secret keys have not been configured |
-| First administrator | Pending | Provision after Clerk sign-in works |
+| Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
+| First administrator | Not recorded | Confirm with the owner whether one exists; otherwise provision it as described in Section 2.3 |
 | Scheduled cleanup | Pending | Secret exists; external scheduler has not been configured |
 | Assignment algorithm | Deferred by owner | Keep the explicit placeholder |
 | Real study content/forms | Pending before data collection | Approve final media, consent and questionnaire versions |
 
-The last external check returned HTTP `503` with `AUTH_NOT_CONFIGURED` for the website and study/admin APIs. Hosting is deployed; authentication is the immediate access blocker. After Clerk is configured, assignment will still return `ALGORITHM_NOT_CONFIGURED` until its separate implementation is supplied.
+On 2026-11-10, external checks returned HTTP `503` with `AUTH_NOT_CONFIGURED` because the Clerk keys were missing. Clerk is now configured on the hosted deployment. The next access step is the first administrator. Assignment still returns `ALGORITHM_NOT_CONFIGURED` until its separate implementation is supplied.
 
-## 2. Configure Clerk next
+## 2. Clerk configuration
+
+Clerk is configured (see Section 1). This section remains as the reference procedure for rotating keys, adding keys to another environment, or moving to a Clerk production instance.
 
 ### 2.1 Choose the Clerk application and environment
 
@@ -106,8 +108,8 @@ Vercel settings and `.env.local` are separate configuration stores. Editing the 
 | Variable | Current hosted state | What to do |
 | --- | --- | --- |
 | `DATABASE_URL` | Managed by Neon in Production and Development | Keep the existing Student Web connection |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Missing | Add the key for the chosen Clerk instance |
-| `CLERK_SECRET_KEY` | Missing | Add the matching secret in Vercel; keep it server-only |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Set, all environments | Keep; redeploy after any change because it is read at build time |
+| `CLERK_SECRET_KEY` | Set, Production only | Keep server-only; add the matching secret to Preview before using authenticated preview deployments |
 | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in`, Production and Preview | Keep |
 | `NEXT_PUBLIC_APP_URL` | Current Vercel URL, Production | Keep; use localhost for local development |
 | `STUDENTWEB_DEMO_MODE` | `false`, Production and Preview | Keep for hosted operation |
@@ -121,9 +123,9 @@ The sample also contains `STUDENTWEB_DEMO_ROLE`, which only selects a local demo
 
 ### Environment separation
 
-- **Production:** deployed at the fixed Vercel URL, with the dedicated Neon database already connected. It is currently a testing deployment with pending Clerk/assignment setup.
+- **Production:** deployed at the fixed Vercel URL, with the dedicated Neon database already connected. It is currently a testing deployment with Clerk configured and assignment still pending.
 - **Development:** `.env.local` was synchronized from Vercel Development. It currently connects to the same new Neon resource as Production. Treat local mutations as writes to that database; create a separate development branch when data isolation is needed.
-- **Preview:** intentionally has no database connection. Connect an isolated Neon branch/database before running database-backed preview deployments, then configure its matching Clerk keys and app URL.
+- **Preview:** intentionally has no database connection. Connect an isolated Neon branch/database before running database-backed preview deployments, then add the Clerk secret key (Preview currently has only the publishable key) and an app URL.
 - **Database tests:** use an isolated `STUDENTWEB_TEST_DATABASE_URL`. Do not reuse the production-connected database for the destructive fixture lifecycle in the race tests.
 
 Neon also supplied Neon Auth variables. Those do not replace the Clerk keys required by this application.
@@ -202,7 +204,7 @@ Header: Authorization: Bearer <the existing CRON_SECRET>
 
 Use the secret stored on the Student Web Vercel project. Do not put the secret in the URL or this document. If a new secret is generated, update Vercel and the scheduler together, then redeploy.
 
-After Clerk is configured, verify that the correct secret receives `200` with the cleanup result and a missing/incorrect secret receives `401`. Before Clerk setup, the current proxy returns `503` even for the cleanup endpoint.
+After configuring the scheduler, verify that the correct secret receives `200` with the cleanup result and a missing/incorrect secret receives `401`. This check has not been recorded since Clerk was configured.
 
 Request-time reconciliation already enforces deadlines and lease validity. Scheduled cleanup is still needed to process abandoned sessions while the app receives no traffic. Adding an environment variable alone does not schedule a job.
 
@@ -257,8 +259,8 @@ Then run `npm run test:db`.
 
 ## 10. Remaining work checklist
 
-- [ ] Select the Clerk application/instance and add matching keys for hosted testing.
-- [ ] Redeploy and confirm sign-in works at the Vercel URL.
+- [x] Select the Clerk application/instance and add matching keys for hosted testing.
+- [ ] Complete a real sign-in at the Vercel URL. The hosted `/sign-in` page renders Clerk, but no completed sign-in has been recorded.
 - [ ] Provision the first Student Web administrator.
 - [ ] Verify invitation delivery and invited-email authorization.
 - [ ] Configure and verify the external cleanup scheduler.

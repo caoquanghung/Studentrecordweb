@@ -32,6 +32,8 @@ The following names are configured for Production and Preview:
 
 `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` is configured for Production.
 
+Clerk keys (added later; verified 2026-12-01): `CLERK_SECRET_KEY` is set for Production only, and `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` for all environments. Values are intentionally omitted.
+
 No database or Clerk credentials were copied from Record Web.
 
 ## Neon database
@@ -61,13 +63,13 @@ The integration also supplied Neon Auth environment variables. Student Web conti
 - The combination is disabled with target quota zero; no assignment algorithm has been added or enabled.
 - Record Web's database and recording sharing flags were not modified. No Record Web credentials were added to Student Web or Vercel.
 - Reproducible provisioning helper: `scripts/import-recordweb-test-combination.mjs` (verification by default, explicit `--apply` for the destination import).
-- Full authenticated playback/ZIP browser verification remains pending Clerk configuration and a separately approved assignment test path.
+- Full authenticated playback/ZIP browser verification remains pending a provisioned administrator and a separately approved assignment test path.
 
 ## Pending inputs
 
-1. Choose separate Clerk keys, or explicitly authorize reusing Record Web's Clerk application. Supply keys through an ignored local environment file or Vercel settings, not through chat.
-2. Set `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` on the linked Vercel project.
-3. Configure Clerk domain/redirects for the selected Vercel URL.
+1. Done (verified 2026-12-01): Clerk keys are set on the linked Vercel project and the hosted `/sign-in` page renders Clerk.
+2. Provision the first administrator (not yet recorded) and test an invitation end to end.
+3. Before authenticated Preview deployments, add the Clerk secret key and an isolated database to Preview.
 4. The owner deferred the assignment algorithm; keep the current placeholder behavior. A real selector and processed study media are still required for an end-to-end real study.
 
 ## Cleanup on Hobby
@@ -84,8 +86,8 @@ The initial production deployment is Ready at <https://studentweb-ruddy.vercel.a
 - Inspector: <https://vercel.com/coannoacs-projects/studentweb/2hJMF5i39NBsL4KB9i2hSNFmvace>.
 - The Vercel Node 24 production build and TypeScript compilation passed.
 - Deployment input verification confirmed all `.env*` files, internal notes, test output and local build caches were excluded by `.vercelignore`.
-- Clerk keys are still missing. External checks receive HTTP `503` with `AUTH_NOT_CONFIGURED`, so this is a deployed, access-blocked baseline rather than a usable participant study.
-- The owner explicitly deferred the assignment algorithm. Even after Clerk setup, assignment remains `ALGORITHM_NOT_CONFIGURED` until that integration is supplied.
+- At this initial deployment (2026-11-10) Clerk keys were missing and external checks received HTTP `503` with `AUTH_NOT_CONFIGURED`. Clerk has since been configured (verified 2026-12-01).
+- The owner explicitly deferred the assignment algorithm. Even with Clerk configured, assignment remains `ALGORITHM_NOT_CONFIGURED` until that integration is supplied.
 
 Vercel authentication, project creation, Git connection, build configuration, baseline environment configuration, Neon Free provisioning, database migration/verification, Vercel URL selection, test-media import and initial deployment are complete. Full authenticated participant runtime qualification is pending.
 

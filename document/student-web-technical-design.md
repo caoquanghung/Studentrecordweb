@@ -2,7 +2,8 @@
 
 Version: 0.2 — Implemented baseline and remaining integration design  
 Date: 2026-11-09  
-Product baseline: [Student Web specification](student-web-specification.md).
+Product baseline: [Student Web specification](student-web-specification.md).  
+Implementation status: [implementation-status.md](implementation-status.md) records which parts of this design exist in code.
 
 This document specifies the implemented baseline and the remaining production integration work using the same application stack and selected engineering patterns as Record Web. Product protocol decisions still marked Proposed in the baseline remain subject to review even where the current application exercises them.
 

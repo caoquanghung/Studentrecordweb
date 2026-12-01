@@ -5,6 +5,8 @@ Student Web implements the participant and administrator workflows for the recor
 - [`document/student-web-specification.md`](document/student-web-specification.md)
 - [`document/student-web-technical-design.md`](document/student-web-technical-design.md)
 
+What is actually implemented versus specified is tracked in [`document/implementation-status.md`](document/implementation-status.md).
+
 The application is a Next.js 16/React 19/TypeScript project using Clerk, Neon PostgreSQL, native video playback, IndexedDB telemetry queues, `client-zip`, and `zip.js`. It includes the participant consent/pre-study/assignment/preparation/strict playback/post-study lifecycle and the initial invitation, combination, participant inspection, and CSV/JSON admin features.
 
 This is a runnable implementation baseline, not approval to collect research data. The consent copy is still a draft, and the production assignment algorithm, processed combination metadata, institutional contacts/policy, credentials, and deployment qualification remain explicit integration work.
@@ -12,10 +14,11 @@ This is a runnable implementation baseline, not approval to collect research dat
 ## Local demo
 
 ```bash
-cp .env.example .env.local
 npm install
 npm run dev
 ```
+
+All `.env*` files are git-ignored, including any local template. With no `.env.local`, non-production runs use the in-memory demo adapter. For configured mode, create `.env.local` yourself (or run `vercel env pull .env.local`) using the variable list in [`note/config.md`](note/config.md#3-environment-variables-and-where-they-belong).
 
 Open `http://localhost:3000/` for the participant flow and `http://localhost:3000/admin` for the admin workspace.
 

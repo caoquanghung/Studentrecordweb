@@ -1,0 +1,98 @@
+# Student Web — Agent Persistent Memory
+
+This file is the persistent memory for agents working on **Student Web**. It records the current phase, decisions, environment state, known gotchas, and next steps. The spec-versus-code matrix lives in [document/implementation-status.md](document/implementation-status.md). Keep this file short and link to that matrix rather than copying it.
+
+Last updated: 2026-12-01.
+
+---
+
+## 1. Project Snapshot
+
+- **Purpose:** participant and administrator website for a remote HCI user study. Invited participants watch an assigned playlist ("combination") of recorded lectures and answer pre-study and post-study questionnaires, while the site collects telemetry.
+- **Sibling project:** `../recordweb` is the teacher recording app. It is an independent git repository, with its own Vercel project and database. Student Web only reads processed media through versioned metadata and never depends on Record Web tables.
+- **Stack:** Next.js 16.4.5 (App Router; read `node_modules/next/dist/docs/` before writing code), React 19.3, TypeScript, Clerk 7.9, Neon PostgreSQL through `@neondatabase/serverless` (HTTP driver), `idb-keyval`, `client-zip`, and `@zip.js/zip.js`. Styling uses vanilla CSS and CSS Modules.
+- **Repository:** GitHub `caoquanghung/Studentrecordweb` (**public**: never commit secrets), branch `main`. Every `.env*` file is git-ignored, including `.env.example` (untracked since 2026-12-01). The variable list lives in `note/config.md` §3.
+- **Hosting:** Vercel project `studentweb` (team `coannoacs-projects`, Hobby plan) at <https://studentweb-ruddy.vercel.app>, backed by the Neon database `studentweb-db`.
+- **Languages:** English for code, comments, tests, and documents. Participant- and admin-facing UI copy is Vietnamese.
+
+## 2. Document Authority
+
+Resolve conflicts in this order:
+
+1. [document/student-web-specification.md](document/student-web-specification.md) v1.2: product and protocol source of truth. Owner decisions C-01…C-19 are **confirmed**; everything labelled **Proposed** still needs review.
+2. [document/student-web-technical-design.md](document/student-web-technical-design.md) v0.2: implementation design.
+3. [document/implementation-status.md](document/implementation-status.md): what the code actually does. Update it whenever a row's status changes.
+4. [note/config.md](note/config.md) and [note/vercel-deployment.md](note/vercel-deployment.md): deployment and environment state.
+
+These are **historical inputs only**:
+
+- `../docs/project_specification.md` (original brief)
+- [document/requirement.md](document/requirement.md) (raw notes)
+- [document/use-case-specification.md](document/use-case-specification.md) v0.1 and the use-case diagram
+
+The v0.1 use-case specification contradicts v1.2 in the following ways. Do not reintroduce its behavior:
+
+- **ZIP and the speed gate:** v0.1 says ZIP cannot bypass the speed gate. v1.2 allows ZIP without streaming-level bandwidth (C-15, C-16).
+- **Resume:** v0.1 resumes from checkpoints. v1.2 never resumes; every interruption requires a full replay (C-10).
+- **Visibility changes:** v0.1 tolerates them. v1.2 invalidates immediately on tab switch, minimize, reload, or fullscreen exit (C-09).
+- **Rewards:** v0.1 includes reward QR, payment, and thank-you emails. v1.2 defers them (C-19).
+
+## 3. Key Invariants & Decisions
+
+1. **Concurrency in the database:** quota, start, invalidation, purge, and completion are PostgreSQL functions in [database/migrations/0001_initial_study.sql](database/migrations/0001_initial_study.sql), each invoked by one query. Never replace them with process-local locks. Never hold a transaction open while waiting for a participant.
+2. **Reservations are persisted state:** the 30-minute reservation (`STUDY_RESERVATION_DURATION_SECONDS=1800`) is a deadline to *start*. Refreshing, preparing a ZIP, or retrying never extends it. A valid run that started before the deadline may finish after it.
+3. **Strict period:** it runs from Start Study through successful post-study submission. Any interruption invalidates the attempt, deletes its viewing telemetry, and requires a full replay. Consent, pre-study, and saved post-study answers are preserved.
+4. **Stale writes:** late events for an invalid attempt are rejected and can never recreate purged telemetry.
+5. **Fail closed:** production requires Clerk, the database, and `STUDY_ASSIGNMENT_MODE=configured`. Until a real selector exists, assignment returns `503 ALGORITHM_NOT_CONFIGURED`. The development stub is rejected in production builds.
+6. **Media placement:** large media never goes through PostgreSQL or JSON bodies. ZIP import is local only, using OPFS or a 256 MiB Blob fallback.
+7. **Assignment code is a placeholder:** the selector is intentionally unimplemented (owner decision). The dev stub lives inline in `requestAssignment` ([src/lib/study/repository.ts](src/lib/study/repository.ts)). Spec §6.4 expects a separate `selectCombination(...)` interface. Create that interface before plugging in the algorithm.
+8. **Admin provisioning:** an admin is identified by a signed Clerk claim `appRole: "admin"` or by `app_users.role = 'admin'`. There is no public admin signup. Admins opening `/` are redirected to `/admin`; `/?preview=participant` shows the participant view.
+9. **Migrations:** `0001_initial_study` is applied to the hosted database and must not be edited. Add new ordered migrations, and never auto-migrate an unknown database.
+
+## 4. Environment & Configuration State
+
+| Item | State (2026-12-01) |
+| --- | --- |
+| Vercel deployment | Deployed (Hobby). |
+| Neon `studentweb-db` | Schema `0001` applied and verified. `.env.local` points at the **same** database as Production. |
+| Clerk | Configured. Vercel has both Clerk keys (secret: Production; publishable: all environments), and the hosted `/sign-in` renders Clerk. `.env.local` also has keys. Preview has no Clerk secret key. `note/config.md` and `note/vercel-deployment.md` updated to match. |
+| First admin | Not recorded. Confirm with the owner before assuming it exists. |
+| Cleanup scheduler | `/api/internal/study-cleanup` implemented; no external 1-minute scheduler configured (Hobby has no minute cron). |
+| Test content | One Record Web combination (2 videos, 23 s), disabled, quota 0. |
+| Demo mode | Non-production only, used when Clerk or the database is unconfigured. State is in memory and lost on restart. |
+
+## 5. Current State & Progress
+
+- [x] Participant lifecycle: invitation gate, consent, pre-study, atomic reservation, cloud and ZIP readiness, strict fullscreen playback, heartbeat/lease, invalidation with purge, post-study, and idempotent completion.
+- [x] Admin: invitations, combinations and quota, participant list and detail, CSV/JSON export, audit log.
+- [x] Deployment, database migration, and test-content import script.
+- [x] Unit tests (8 files) and 2 demo-mode E2E tests pass (last recorded run).
+- [ ] Assignment selector interface and the owner's algorithm.
+- [ ] Post-study draft autosave and reuse after a retry.
+- [ ] ZIP extraction in a worker; prepared package that survives reload; OPFS cleanup.
+- [ ] Consent Decline action; assent and guardian flow (awaiting owner R-05).
+- [ ] Questionnaire fields aligned with Appendices B/C.
+- [ ] Admin: resend/revoke, consent visibility, pagination, identity export.
+- [ ] Database race tests run against an isolated database (only 2 of the planned scenarios exist).
+- [ ] Authenticated end-to-end cloud and ZIP runs on real media.
+
+Full detail: [document/implementation-status.md](document/implementation-status.md).
+
+## 6. Known Gotchas
+
+- **Manifest digest:** `manifest_sha256` is SHA-256 over `JSON.stringify(manifest, null, 2)` with a fixed key order. Browser-built ZIPs validate only because they reproduce that order. Any new package generator must match it.
+- **`study_config` columns:** the timing and assignment-mode columns are unused at runtime; environment variables govern them. Only the consent and form version columns are read.
+- **Idempotency keys:** the `idempotency_keys` table exists but is unused, and client `idempotencyKey` fields are ignored. Duplicate safety comes from state checks.
+- **Failed invitation delivery:** an invitation in `send_failed` cannot bootstrap, even though the email is authorized.
+- **Prepared ZIP is per tab:** it lives in a module variable, so a reload requires importing the ZIP again.
+- **Invalidation reasons are retained:** they are stored and exported (for example `page-hidden`, `window-blurred`). Retention is still owner review item R-02.
+- **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
+
+## 7. Immediate Next Steps
+
+1. Provision the first admin if it does not exist yet. Then test an invitation end to end on the hosted site.
+2. Configure the external cleanup scheduler with `CRON_SECRET`.
+3. Create an isolated test database and run `npm run test:db`.
+4. Introduce the `selectCombination(...)` interface (spec §6.4) so the owner's algorithm can plug in.
+5. Implement post-study draft autosave and prefill (spec §8.4, A-16).
+6. Obtain owner decisions on R-01…R-11 (consent and assent, form wording, lecture topics, thresholds, retention) before collecting real data.
