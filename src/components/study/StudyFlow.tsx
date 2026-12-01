@@ -7,7 +7,14 @@ import { Icon } from '@/components/ui/Icon';
 import { studyClient } from '@/lib/study/client';
 import { useFormTiming } from '@/lib/study/form-timing';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
-import { downloadStudyPackage, hasPreparedPackage, prepareZipPackage } from '@/lib/study/zip-client';
+import {
+  downloadStudyPackage,
+  hasPreparedPackage,
+  prepareDirectPackage,
+  prepareZipPackage,
+  restorePreparedPackage,
+  supportsDirectPreparation,
+} from '@/lib/study/zip-client';
 import type { SourceMode, StudyPackageDescriptor, StudyStatus } from '@/types/study';
 import { ParticipantShell, StudyPanel, participantStyles } from './ParticipantShell';
 import styles from './StudyFlow.module.css';
@@ -125,12 +132,13 @@ function AssignmentView({ status, busy, onAssign }: { status: StudyStatus; busy:
   </StudyPanel>;
 }
 
-const ZIP_ALREADY_PREPARED = 'ZIP đã được xác minh trong tab này; không cần import lại. Hệ thống sẽ xác nhận lại package khi bạn bấm Bắt đầu study.';
+const ZIP_ALREADY_PREPARED = 'Package cục bộ đã được xác minh trên trình duyệt này; không cần tải hoặc import lại. Hệ thống sẽ xác nhận lại package khi bạn bấm Bắt đầu study.';
 
 function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => Promise<void> }) {
-  // A package verified earlier in this tab (for example before an invalid attempt) stays usable.
-  const zipPrepared = Boolean(status.combination
-    && hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version));
+  // A package verified earlier (in this tab, or stored in OPFS before a reload) stays usable.
+  const [zipPrepared, setZipPrepared] = useState(() => Boolean(status.combination
+    && hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version)));
+  const [directSupported] = useState(() => supportsDirectPreparation());
   const [source, setSource] = useState<SourceMode>(zipPrepared ? 'zip' : 'stream');
   const [ready, setReady] = useState(zipPrepared);
   const [busy, setBusy] = useState(false);
@@ -144,6 +152,21 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
   const combination = status.combination;
   const assignment = status.assignment;
   const expire = useCallback(() => { void refresh(); }, [refresh]);
+  const participantId = status.participantId ?? '';
+  const combinationId = combination?.id;
+  const combinationVersion = combination?.version;
+  useEffect(() => {
+    if (!combinationId || combinationVersion == null || zipPrepared) return;
+    let current = true;
+    restorePreparedPackage(participantId, combinationId, combinationVersion).then((restored) => {
+      if (!current || !restored) return;
+      setZipPrepared(true);
+      setSource('zip');
+      setReady(true);
+      setMessage(ZIP_ALREADY_PREPARED);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [participantId, combinationId, combinationVersion, zipPrepared]);
   useEffect(() => {
     if (!assignment) return;
     let current = true;
@@ -180,6 +203,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
         videoCount: result.videoCount,
         extractedBytes: result.extractedBytes,
       });
+      setZipPrepared(true);
       setReady(true);
       setMessage(`ZIP đã được xác minh: ${result.videoCount} video sẵn sàng phát cục bộ.`);
     } catch (error) {
@@ -187,6 +211,28 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
     } finally {
       setBusy(false); setProgressText('');
       if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+  async function prepareDirect() {
+    setBusy(true); setReady(false); setMessage(''); setProgressText('Đang tải video về máy…');
+    try {
+      const packageDescriptor = descriptor ?? await studyClient.package();
+      setDescriptor(packageDescriptor);
+      const result = await prepareDirectPackage(packageDescriptor, (completed, total) => {
+        setProgressText(`Đã tải và xác minh ${completed}/${total} video…`);
+      });
+      await studyClient.readiness('zip', true, {
+        packageId: result.packageId,
+        videoCount: result.videoCount,
+        extractedBytes: result.extractedBytes,
+      });
+      setZipPrepared(true);
+      setReady(true);
+      setMessage(`Đã chuẩn bị ${result.videoCount} video để phát cục bộ.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Không thể chuẩn bị package.');
+    } finally {
+      setBusy(false); setProgressText('');
     }
   }
   async function downloadPackage() {
@@ -240,7 +286,11 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
         <div className={styles.readinessRow}><span>Trạng thái nguồn</span><strong className={ready ? styles.statusOk : styles.statusWait}>{ready ? 'Sẵn sàng' : 'Chưa kiểm tra'}</strong></div>
         {message && <div className={participantStyles.notice} aria-live="polite"><Icon name={ready ? 'check' : 'warning'} /><span>{message}</span></div>}
         {progressText && <p aria-live="polite">{progressText}</p>}
-        {source === 'zip' && <><input ref={fileRef} className={styles.fileInput} type="file" accept=".zip,application/zip" onChange={(event) => void importZip(event.target.files?.[0])} /><div className={participantStyles.actions}><button className={participantStyles.secondary} type="button" disabled={busy || !descriptor} onClick={() => void downloadPackage()}>Tải package ZIP</button><button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>Import và xác minh ZIP</button></div></>}
+        {source === 'zip' && <><input ref={fileRef} className={styles.fileInput} type="file" accept=".zip,application/zip" onChange={(event) => void importZip(event.target.files?.[0])} />
+          {directSupported
+            ? <p className={styles.hint}>Khuyến nghị: <strong>Chuẩn bị trực tiếp</strong> tải toàn bộ video vào bộ nhớ của trình duyệt và xác minh ngay, không cần lưu rồi import file ZIP. Package vẫn còn nếu bạn tải lại trang.</p>
+            : <p className={styles.hint}>Trình duyệt này chỉ hỗ trợ package ZIP tối đa 256 MiB. Để chuẩn bị bài giảng đầy đủ, hãy dùng Chrome hoặc Edge trên máy tính.</p>}
+          <div className={participantStyles.actions}>{directSupported && <button className={participantStyles.primary} type="button" disabled={busy || !descriptor} onClick={() => void prepareDirect()}>Chuẩn bị trực tiếp</button>}<button className={participantStyles.secondary} type="button" disabled={busy || !descriptor} onClick={() => void downloadPackage()}>Tải package ZIP</button><button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>Import và xác minh ZIP</button></div></>}
         {source === 'stream' && <button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => void runStreamingReadiness()}>{busy ? 'Đang kiểm tra…' : 'Kiểm tra khả năng streaming'}</button>}
       </div>
       <div className={styles.readiness}>

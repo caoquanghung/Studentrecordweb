@@ -17,6 +17,7 @@ import {
   getPreparedVideoUrl,
   hasPreparedPackage,
   preparedPackageEvidence,
+  restorePreparedPackage,
 } from '@/lib/study/zip-client';
 import type { SourceMode, StudyStatus, StudyVideo, TelemetryEvent } from '@/types/study';
 import { PostStudyForm } from './PostStudyForm';
@@ -151,9 +152,15 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
         router.replace('/');
         return;
       }
+      // A package stored in OPFS survives reloads; restore it before requiring a re-import.
+      if (initialSourceMode === 'zip') {
+        await restorePreparedPackage(next.participantId ?? '', next.combination.id, next.combination.version)
+          .catch(() => false);
+        if (!current) return;
+      }
       if (initialSourceMode === 'zip'
        && !hasPreparedPackage(next.participantId ?? '', next.combination.id, next.combination.version)) {
-        setError('Package ZIP không còn trong bộ nhớ của tab này. Hãy quay lại và import/xác minh package trước khi bắt đầu.');
+        setError('Không tìm thấy package cục bộ đã xác minh trên trình duyệt này. Hãy quay lại bước chuẩn bị để chuẩn bị lại package.');
         transition('error');
         return;
       }

@@ -2,6 +2,8 @@
 
 import { BlobReader, BlobWriter, TextWriter, ZipReader, type FileEntry } from '@zip.js/zip.js';
 import { downloadZip } from 'client-zip';
+import { del, get, set } from 'idb-keyval';
+import { firstMismatchedChunk, sha256Hex } from './chunk-digests';
 import type {
   StudyPackageDescriptor,
   StudyPackageManifest,
@@ -25,6 +27,18 @@ interface PreparedPackage {
   extractedBytes: number;
   dispose?: () => Promise<void>;
 }
+
+/** IndexedDB record of the OPFS package, so a verified package survives a page reload. */
+interface PreparedPackageIndex {
+  key: string;
+  packageId: string;
+  directoryName: string;
+  extractedBytes: number;
+  videos: Array<{ videoId: string; relativePath: string; mimeType: string; sizeBytes?: number }>;
+}
+
+const PACKAGE_INDEX_KEY = 'studentweb-prepared-package';
+const PACKAGES_DIRECTORY = 'studentweb-packages';
 
 interface SaveFilePickerWindow extends Window {
   showSaveFilePicker?: (options: {
@@ -128,9 +142,49 @@ function validateManifest(imported: StudyPackageManifest, expected: StudyPackage
   });
 }
 
-async function sha256Hex(data: ArrayBuffer) {
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('');
+let digestWorker: Worker | null = null;
+let digestRequestId = 0;
+const digestRequests = new Map<number, { resolve: (index: number) => void; reject: (cause: Error) => void }>();
+
+function getDigestWorker() {
+  if (digestWorker || typeof Worker === 'undefined') return digestWorker;
+  try {
+    digestWorker = new Worker('/workers/chunk-digest.js');
+  } catch {
+    return null;
+  }
+  digestWorker.onmessage = (event: MessageEvent<{ id: number; mismatchedChunk?: number; error?: string }>) => {
+    const request = digestRequests.get(event.data.id);
+    if (!request) return;
+    digestRequests.delete(event.data.id);
+    if (event.data.error) request.reject(new Error(event.data.error));
+    else request.resolve(event.data.mismatchedChunk ?? 0);
+  };
+  digestWorker.onerror = () => {
+    // A broken worker is discarded; pending and later checks fall back to the main thread.
+    digestRequests.forEach((request) => request.reject(new Error('Digest worker failed.')));
+    digestRequests.clear();
+    digestWorker?.terminate();
+    digestWorker = null;
+  };
+  return digestWorker;
+}
+
+/** Hashes in the Web Worker when available, otherwise (or if the worker fails) on the main thread. */
+async function mismatchedChunk(blob: Blob, chunkSizeBytes: number, orderedDigests: string[]) {
+  const worker = getDigestWorker();
+  if (worker) {
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const id = ++digestRequestId;
+        digestRequests.set(id, { resolve, reject });
+        worker.postMessage({ id, blob, chunkSizeBytes, orderedDigests });
+      });
+    } catch {
+      // Fall through to the main-thread implementation.
+    }
+  }
+  return firstMismatchedChunk(blob, chunkSizeBytes, orderedDigests);
 }
 
 async function verifyBlob(blob: Blob, expected: StudyPackageManifestVideo) {
@@ -147,11 +201,8 @@ async function verifyBlob(blob: Blob, expected: StudyPackageManifestVideo) {
   if (Math.ceil(blob.size / chunkSize) !== integrity.orderedChunkDigests.length) {
     throw new Error(`Số chunk của ${expected.relativePath} không hợp lệ.`);
   }
-  for (let index = 0; index < integrity.orderedChunkDigests.length; index += 1) {
-    const chunk = await blob.slice(index * chunkSize, Math.min(blob.size, (index + 1) * chunkSize)).arrayBuffer();
-    if (await sha256Hex(chunk) !== integrity.orderedChunkDigests[index].toLowerCase()) {
-      throw new Error(`File ${expected.relativePath} bị hỏng hoặc đã bị thay đổi.`);
-    }
+  if (await mismatchedChunk(blob, chunkSize, [...integrity.orderedChunkDigests]) !== -1) {
+    throw new Error(`File ${expected.relativePath} bị hỏng hoặc đã bị thay đổi.`);
   }
 }
 
@@ -160,9 +211,11 @@ function revokePrepared(value: PreparedPackage | null) {
   if (value?.dispose) void value.dispose().catch(() => undefined);
 }
 
+/** Releases the prepared package, deletes its OPFS files and forgets it (after completion). */
 export function clearPreparedPackage() {
   revokePrepared(preparedPackage);
   preparedPackage = null;
+  void del(PACKAGE_INDEX_KEY).catch(() => undefined);
 }
 
 export function getPreparedVideoUrl(participantId: string, combinationId: string, version: number, videoId: string) {
@@ -184,16 +237,87 @@ export function preparedPackageEvidence(participantId: string, combinationId: st
   };
 }
 
+async function packagesDirectory() {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(PACKAGES_DIRECTORY, { create: true });
+}
+
 async function opfsPackageDirectory() {
   if (!navigator.storage?.getDirectory) return null;
-  const root = await navigator.storage.getDirectory();
-  const packages = await root.getDirectoryHandle('studentweb-packages', { create: true });
+  const packages = await packagesDirectory();
   const directoryName = `package-${crypto.randomUUID()}`;
   const directory = await packages.getDirectoryHandle(directoryName, { create: true });
   return {
     directory,
+    directoryName,
     dispose: () => packages.removeEntry(directoryName, { recursive: true }),
   };
+}
+
+/**
+ * Deletes OPFS package directories that no index refers to: leftovers from abandoned,
+ * failed or superseded preparations that would otherwise fill the origin's storage.
+ */
+async function removeStalePackageDirectories(keep: string | null) {
+  if (!navigator.storage?.getDirectory) return;
+  const packages = await packagesDirectory();
+  const names: string[] = [];
+  for await (const name of (packages as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
+  await Promise.all(names.filter((name) => name !== keep)
+    .map((name) => packages.removeEntry(name, { recursive: true }).catch(() => undefined)));
+}
+
+async function rememberPreparedPackage(index: PreparedPackageIndex) {
+  await set(PACKAGE_INDEX_KEY, index);
+  await removeStalePackageDirectories(index.directoryName).catch(() => undefined);
+}
+
+/**
+ * Restores a package verified in an earlier page load of this browser (OPFS only), so a
+ * reload or an invalid attempt does not force a re-download. Returns whether it is ready.
+ */
+export async function restorePreparedPackage(participantId: string, combinationId: string, version: number) {
+  const key = packageKey(participantId, combinationId, version);
+  if (preparedPackage?.key === key) return true;
+  if (!navigator.storage?.getDirectory) return false;
+  const index = await get<PreparedPackageIndex>(PACKAGE_INDEX_KEY).catch(() => undefined);
+  await removeStalePackageDirectories(index?.directoryName ?? null).catch(() => undefined);
+  if (!index || index.key !== key) return false;
+  const urls = new Map<string, string>();
+  try {
+    const packages = await packagesDirectory();
+    const directory = await packages.getDirectoryHandle(index.directoryName);
+    for (const video of index.videos) {
+      const parts = safePath(video.relativePath).split('/');
+      const fileName = parts.pop() ?? '';
+      let parent = directory;
+      for (const part of parts) parent = await parent.getDirectoryHandle(part);
+      const file = await (await parent.getFileHandle(fileName)).getFile();
+      if (video.sizeBytes != null && file.size !== video.sizeBytes) throw new Error('Stored package file changed size.');
+      urls.set(video.videoId, URL.createObjectURL(file.slice(0, file.size, video.mimeType)));
+    }
+  } catch {
+    urls.forEach((url) => URL.revokeObjectURL(url));
+    await del(PACKAGE_INDEX_KEY).catch(() => undefined);
+    await removeStalePackageDirectories(null).catch(() => undefined);
+    return false;
+  }
+  revokePrepared(preparedPackage);
+  const packages = await packagesDirectory();
+  preparedPackage = {
+    key,
+    packageId: index.packageId,
+    urls,
+    extractedBytes: index.extractedBytes,
+    dispose: () => packages.removeEntry(index.directoryName, { recursive: true }),
+  };
+  return true;
+}
+
+/** Direct preparation streams each video into OPFS, which needs writable file handles (Chrome, Edge). */
+export function supportsDirectPreparation() {
+  return typeof navigator !== 'undefined' && Boolean(navigator.storage?.getDirectory)
+    && typeof FileSystemFileHandle !== 'undefined' && 'createWritable' in FileSystemFileHandle.prototype;
 }
 
 async function opfsFileHandle(directory: FileSystemDirectoryHandle, relativePath: string) {
@@ -339,9 +463,11 @@ export async function prepareZipPackage(
       extractedBytes,
       dispose: opfs?.dispose,
     };
+    const directoryName = opfs?.directoryName;
     opfs = null;
     revokePrepared(preparedPackage);
     preparedPackage = next;
+    if (directoryName) await rememberPreparedPackage(indexFor(next, directoryName, expected)).catch(() => undefined);
     return { packageId: next.packageId, videoCount: urls.size, extractedBytes };
   } catch (cause) {
     createdUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -351,6 +477,83 @@ export async function prepareZipPackage(
   } finally {
     await reader.close().catch(() => undefined);
   }
+}
+
+function indexFor(prepared: PreparedPackage, directoryName: string, manifest: StudyPackageManifest): PreparedPackageIndex {
+  return {
+    key: prepared.key,
+    packageId: prepared.packageId,
+    directoryName,
+    extractedBytes: prepared.extractedBytes,
+    videos: manifest.videos.map((video) => ({
+      videoId: video.videoId,
+      relativePath: video.relativePath,
+      mimeType: video.mimeType,
+      sizeBytes: video.sizeBytes,
+    })),
+  };
+}
+
+/**
+ * Prepares the package without a ZIP file: each video streams from cloud storage straight
+ * into OPFS, then gets the same size, chunk-digest and decode checks as an imported ZIP.
+ * Replaces the download-then-import round trip on browsers with writable OPFS handles.
+ */
+export async function prepareDirectPackage(
+  descriptor: StudyPackageDescriptor,
+  onProgress?: (completed: number, total: number) => void,
+) {
+  if (!supportsDirectPreparation()) {
+    throw new Error('Trình duyệt này chưa hỗ trợ chuẩn bị trực tiếp. Hãy dùng Chrome hoặc Edge trên máy tính.');
+  }
+  const expected = authoritativeManifest(descriptor);
+  validateManifest(expected, expected);
+  const totalBytes = expected.videos.reduce((sum, video) => sum + (video.sizeBytes ?? 0), 0);
+  if (totalBytes > OPFS_MAX_BYTES) throw new Error('Dung lượng package vượt giới hạn lưu trữ cục bộ đã cấu hình.');
+  const estimate = await navigator.storage.estimate();
+  if (estimate.quota != null && estimate.usage != null && estimate.quota - estimate.usage < totalBytes * 1.1) {
+    throw new Error('Thiết bị không còn đủ dung lượng origin storage để chuẩn bị package.');
+  }
+  await navigator.storage.persist?.().catch(() => false);
+  const opfs = await opfsPackageDirectory();
+  if (!opfs) throw new Error('Trình duyệt không cho phép lưu package cục bộ.');
+  const urls = new Map<string, string>();
+  let extractedBytes = 0;
+  try {
+    const sources = new Map(descriptor.combination.videos.map((video) => [video.id, video.storageUrl]));
+    for (let index = 0; index < expected.videos.length; index += 1) {
+      const video = expected.videos[index];
+      const source = sources.get(video.videoId);
+      if (!source) throw new Error(`Thiếu nguồn tải cho video ${video.relativePath}.`);
+      const response = await fetch(source, { cache: 'no-store' });
+      if (!response.ok || !response.body) throw new Error(`Không thể tải ${video.relativePath} từ cloud.`);
+      const fileHandle = await opfsFileHandle(opfs.directory, video.relativePath);
+      await response.body.pipeTo(await fileHandle.createWritable());
+      const file = await fileHandle.getFile();
+      extractedBytes += file.size;
+      if (extractedBytes > OPFS_MAX_BYTES) throw new Error('Dữ liệu tải về vượt giới hạn an toàn.');
+      await verifyBlob(file, video);
+      const url = URL.createObjectURL(file.slice(0, file.size, video.mimeType));
+      urls.set(video.videoId, url);
+      await verifyPlayable(url, video);
+      onProgress?.(index + 1, expected.videos.length);
+    }
+  } catch (cause) {
+    urls.forEach((url) => URL.revokeObjectURL(url));
+    await opfs.dispose().catch(() => undefined);
+    throw cause;
+  }
+  const next: PreparedPackage = {
+    key: packageKey(descriptor.participantId, expected.combinationId, expected.contentVersion),
+    packageId: expected.packageId,
+    urls,
+    extractedBytes,
+    dispose: opfs.dispose,
+  };
+  revokePrepared(preparedPackage);
+  preparedPackage = next;
+  await rememberPreparedPackage(indexFor(next, opfs.directoryName, expected)).catch(() => undefined);
+  return { packageId: next.packageId, videoCount: urls.size, extractedBytes };
 }
 
 function safeDownloadName(title: string) {
