@@ -19,7 +19,7 @@ This guide describes the existing deployment and the configuration still needed.
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
 | First administrator | Not recorded | Confirm with the owner whether one exists; otherwise provision it as described in Section 2.3 |
-| Scheduled cleanup | Pending | Secret exists; external scheduler has not been configured |
+| Scheduled cleanup | Done | cron-job.org job `studentweb cleanup` calls the endpoint every minute; first runs returned `200` (2026-12-01). See Section 7. |
 | Assignment algorithm | Deferred by owner | Keep the explicit placeholder |
 | Real study content/forms | Pending before data collection | Approve final media, consent and questionnaire versions |
 
@@ -115,7 +115,7 @@ Vercel settings and `.env.local` are separate configuration stores. Editing the 
 | `STUDENTWEB_DEMO_MODE` | `false`, Production and Preview | Keep for hosted operation |
 | `STUDY_ASSIGNMENT_MODE` | `configured`, Production and Preview | Keep; this does not implement the selector |
 | `STUDY_RESERVATION_DURATION_SECONDS` | `1800`, Production and Preview | Change only when the protocol changes |
-| `CRON_SECRET` | Separate random secret, Production and Preview | Supply it to the selected scheduler securely |
+| `CRON_SECRET` | Sensitive random secret, Production and Preview; rotated 2026-12-01 | Keep in sync with the cron-job.org job header |
 
 Other policy variables currently use code defaults unless explicitly configured. Their values are listed in Section 6. `NEXT_PUBLIC_*` values are public; database credentials, Clerk secret keys and scheduler secrets must never use that prefix.
 
@@ -190,7 +190,13 @@ The existing stored reservation deadline is not extended by a config change, ref
 
 The in-memory ZIP fallback is currently a code constant of 256 MiB. It does not increase when the OPFS environment limit increases. `NEXT_PUBLIC_*` changes require a rebuild/redeploy.
 
-## 7. Configure scheduled cleanup
+## 7. Scheduled cleanup
+
+**Current setup (2026-12-01):** a [cron-job.org](https://cron-job.org) job named `studentweb cleanup` sends the request below every minute (time zone Asia/Ho_Chi_Minh, failure notifications on). Its first two runs returned `200`. A request without the secret or with a wrong secret returns `401`.
+
+Because `CRON_SECRET` is stored as Sensitive, Vercel cannot show its value again. To rotate it: generate a new value, run `vercel env update CRON_SECRET -e production --sensitive`, redeploy, and update the `Authorization` header of the cron-job.org job (in its web UI or through its API). Until both sides match, cleanup calls return `401`.
+
+The rest of this section describes the requirements for any replacement scheduler.
 
 The current [vercel.json](../vercel.json) has no cron declaration. A one-minute legacy Vercel cron is incompatible with the current Hobby plan, which permits daily cron execution. [Vercel cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
 
@@ -204,7 +210,7 @@ Header: Authorization: Bearer <the existing CRON_SECRET>
 
 Use the secret stored on the Student Web Vercel project. Do not put the secret in the URL or this document. If a new secret is generated, update Vercel and the scheduler together, then redeploy.
 
-After configuring the scheduler, verify that the correct secret receives `200` with the cleanup result and a missing/incorrect secret receives `401`. This check has not been recorded since Clerk was configured.
+After configuring the scheduler, verify that the correct secret receives `200` with the cleanup result and a missing/incorrect secret receives `401`. Last verified 2026-12-01.
 
 Request-time reconciliation already enforces deadlines and lease validity. Scheduled cleanup is still needed to process abandoned sessions while the app receives no traffic. Adding an environment variable alone does not schedule a job.
 
@@ -263,7 +269,7 @@ Then run `npm run test:db`.
 - [ ] Complete a real sign-in at the Vercel URL. The hosted `/sign-in` page renders Clerk, but no completed sign-in has been recorded.
 - [ ] Provision the first Student Web administrator.
 - [ ] Verify invitation delivery and invited-email authorization.
-- [ ] Configure and verify the external cleanup scheduler.
+- [x] Configure and verify the external cleanup scheduler (cron-job.org, every minute).
 - [ ] Supply a selector/test assignment integration when the owner resumes that deferred work.
 - [ ] Run authenticated cloud playback and ZIP playback through completion/invalidation.
 - [ ] Approve final study forms/media and calibrate thresholds before data collection.

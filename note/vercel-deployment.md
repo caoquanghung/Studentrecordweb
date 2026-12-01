@@ -76,7 +76,7 @@ The integration also supplied Neon Auth environment variables. Student Web conti
 
 The incompatible minute-level Vercel cron declaration was removed from `vercel.json`. Hobby rejects that schedule during deployment.
 
-The existing cleanup endpoint is `/api/internal/study-cleanup` and requires `Authorization: Bearer <CRON_SECRET>`. No external scheduler has been provisioned. Configure one at the required cadence, or choose a Vercel plan that supports minute-level cron before enabling the native schedule.
+The existing cleanup endpoint is `/api/internal/study-cleanup` and requires `Authorization: Bearer <CRON_SECRET>`. Since 2026-12-01 an external cron-job.org job calls it every minute (see `note/config.md` §7). `CRON_SECRET` was rotated that day and is stored as Sensitive. A Vercel plan with minute-level cron could replace the external scheduler later.
 
 ## Deployment status
 

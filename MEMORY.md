@@ -57,7 +57,7 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 | Neon `studentweb-db` | Schema `0001` applied and verified. `.env.local` points at the **same** database as Production. |
 | Clerk | Configured. Vercel has both Clerk keys (secret: Production; publishable: all environments), and the hosted `/sign-in` renders Clerk. `.env.local` also has keys. Preview has no Clerk secret key. `note/config.md` and `note/vercel-deployment.md` updated to match. |
 | First admin | Not recorded. Confirm with the owner before assuming it exists. |
-| Cleanup scheduler | `/api/internal/study-cleanup` implemented; no external 1-minute scheduler configured (Hobby has no minute cron). |
+| Cleanup scheduler | cron-job.org job `studentweb cleanup` calls `/api/internal/study-cleanup` every minute (verified `200`). `CRON_SECRET` is Sensitive (unreadable); rotating it means updating Vercel, redeploying, and updating the job header. |
 | Test content | One Record Web combination (2 videos, 23 s), disabled, quota 0. |
 | Demo mode | Non-production only, used when Clerk or the database is unconfigured. State is in memory and lost on restart. |
 
@@ -91,8 +91,7 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 ## 7. Immediate Next Steps
 
 1. Provision the first admin if it does not exist yet. Then test an invitation end to end on the hosted site.
-2. Configure the external cleanup scheduler with `CRON_SECRET`.
-3. Create an isolated test database and run `npm run test:db`.
-4. Introduce the `selectCombination(...)` interface (spec §6.4) so the owner's algorithm can plug in.
-5. Implement post-study draft autosave and prefill (spec §8.4, A-16).
-6. Obtain owner decisions on R-01…R-11 (consent and assent, form wording, lecture topics, thresholds, retention) before collecting real data.
+2. Create an isolated test database and run `npm run test:db`.
+3. Introduce the `selectCombination(...)` interface (spec §6.4) so the owner's algorithm can plug in.
+4. Implement post-study draft autosave and prefill (spec §8.4, A-16).
+5. Obtain owner decisions on R-01…R-11 (consent and assent, form wording, lecture topics, thresholds, retention) before collecting real data.

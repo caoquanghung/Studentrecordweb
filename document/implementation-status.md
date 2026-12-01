@@ -58,7 +58,7 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | Telemetry and purge | Done | Narrow event catalog; purge always synchronous |
 | Completion | Done | — |
 | Admin and export | Partial | Consent not visible or exported; no pagination or polling; no identity export |
-| Cleanup | Done (code) | External scheduler not provisioned |
+| Cleanup | Done | Runs every minute via an external cron-job.org scheduler (since 2026-12-01) |
 | Verification | Partial | 2 DB race tests, 2 demo-mode E2E tests |
 
 ## 4. Assignment and reservation
