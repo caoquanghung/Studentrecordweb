@@ -149,6 +149,7 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
       telemetryFlushSeconds: config.telemetryFlushSeconds,
       playbackSampleSeconds: config.playbackSampleSeconds,
       maxBufferingSeconds: config.maxBufferingSeconds,
+      maxStartupSeconds: config.maxStartupSeconds,
       readinessSampleBytes: config.readinessSampleBytes,
       readinessTimeoutSeconds: config.readinessTimeoutSeconds,
       streamBitrateMargin: config.streamBitrateMargin,

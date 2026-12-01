@@ -13,12 +13,15 @@ import {
   hasPreparedPackage,
   preparedPackageEvidence,
 } from '@/lib/study/zip-client';
-import type { SourceMode, StudyStatus, TelemetryEvent } from '@/types/study';
+import type { SourceMode, StudyStatus, StudyVideo, TelemetryEvent } from '@/types/study';
 import { PostStudyForm } from './PostStudyForm';
 import styles from './StudyRuntime.module.css';
 
 type RuntimePhase = 'loading' | 'ready' | 'watching' | 'post-study' | 'invalid' | 'error';
 type Authority = { attemptId: string; controlVersion: number };
+
+/** Start buffering the next video this many seconds before the current one ends. */
+const PRELOAD_LEAD_SECONDS = 30;
 
 export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceMode }) {
   const router = useRouter();
@@ -34,7 +37,10 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const bufferingTimerRef = useRef<number | null>(null);
   /** Monotonic time of the last heartbeat the server accepted (or of attempt start). */
   const lastHeartbeatOkRef = useRef(0);
+  /** Whether the current video has produced its first `playing` event; before that, startup grace applies. */
+  const playbackStartedRef = useRef(false);
   const phaseRef = useRef<RuntimePhase>('loading');
+  const [preloadNext, setPreloadNext] = useState(false);
   const [startStage, setStartStage] = useState('');
   const [status, setStatus] = useState<StudyStatus | null>(null);
   const [phase, setPhase] = useState<RuntimePhase>('loading');
@@ -263,9 +269,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       invalidatingRef.current = false;
       startedAtRef.current = performance.now();
       lastHeartbeatOkRef.current = performance.now();
+      playbackStartedRef.current = false;
       sequenceRef.current = 0;
       acknowledgedRef.current = 0;
       lastCheckpointRef.current = -1;
+      setPreloadNext(false);
       setVideoIndex(0);
       setProgress(0);
       setStatus(next);
@@ -308,12 +316,16 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     if (videoIndex + 1 < combination.videos.length) {
       internalMediaChangeRef.current = true;
       lastCheckpointRef.current = -1;
+      playbackStartedRef.current = false;
+      // The preloaded element keeps its key, so React reuses it (and its buffer) as the new current video.
+      setPreloadNext(false);
       setVideoIndex((current) => current + 1);
       setProgress(0);
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(async () => {
           try {
             if (!videoRef.current) throw new Error('Player unavailable.');
+            videoRef.current.muted = false;
             videoRef.current.playbackRate = 1;
             await videoRef.current.play();
           } catch {
@@ -372,8 +384,9 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     }
   }
 
-  function checkpoint(videoId: string, mediaTime: number) {
+  function checkpoint(videoId: string, mediaTime: number, durationSeconds: number) {
     setProgress(mediaTime);
+    if (!preloadNext && durationSeconds - mediaTime <= PRELOAD_LEAD_SECONDS) setPreloadNext(true);
     const interval = status?.policy?.playbackSampleSeconds ?? 1;
     const bucket = Math.floor(mediaTime / interval);
     if (bucket > lastCheckpointRef.current) {
@@ -383,16 +396,22 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   }
 
   function bufferingStarted(videoId: string) {
-    if (bufferingTimerRef.current !== null) return;
-    void record('buffering_started', { videoId });
-    const limitSeconds = status?.policy?.maxBufferingSeconds ?? 5;
+    if (!armedRef.current || bufferingTimerRef.current !== null) return;
+    // `waiting` also fires while a video loads its first frames. That startup wait gets a
+    // separate, longer grace than a stall in the middle of playback (spec §7.4).
+    const startup = !playbackStartedRef.current;
+    void record('buffering_started', { videoId, startup });
+    const limitSeconds = startup
+      ? status?.policy?.maxStartupSeconds ?? 15
+      : status?.policy?.maxBufferingSeconds ?? 5;
     bufferingTimerRef.current = window.setTimeout(() => {
       bufferingTimerRef.current = null;
-      void invalidate('buffering-timeout');
+      void invalidate(startup ? 'startup-timeout' : 'buffering-timeout');
     }, limitSeconds * 1000);
   }
 
   function playing(videoId: string) {
+    playbackStartedRef.current = true;
     if (bufferingTimerRef.current !== null) {
       clearBufferingTimer();
       void record('buffering_ended', { videoId });
@@ -412,11 +431,14 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
 
   const combination = status?.combination;
   const currentVideo = combination?.videos[videoIndex];
-  const videoSource = currentVideo && combination
+  const nextVideo = combination?.videos[videoIndex + 1];
+  const sourceFor = (video: StudyVideo) => (combination
     ? (initialSourceMode === 'zip'
-      ? getPreparedVideoUrl(status?.participantId ?? '', combination.id, combination.version, currentVideo.id)
-      : currentVideo.storageUrl)
-    : null;
+      ? getPreparedVideoUrl(status?.participantId ?? '', combination.id, combination.version, video.id)
+      : video.storageUrl)
+    : null);
+  const videoSource = currentVideo ? sourceFor(currentVideo) : null;
+  const nextSource = nextVideo && preloadNext ? sourceFor(nextVideo) : null;
   return <div className={styles.runtime}>
     <header className={styles.topbar}><div className={styles.status}><span className={styles.liveDot} /><div><strong>{phase === 'post-study' ? 'Khảo sát sau study' : currentVideo?.title}</strong><span>Phiên đang được giám sát · Không rời khỏi trang</span></div></div><div className={styles.sync}><Icon name="shield" size={15} /> Đang đồng bộ</div></header>
     {phase === 'watching' && currentVideo && combination && videoSource && <main className={styles.main}><div className={styles.videoMeta}><div><h1>{currentVideo.title}</h1><p>Bài {videoIndex + 1} / {combination.videos.length} · {initialSourceMode === 'zip' ? 'Nguồn ZIP cục bộ' : 'Streaming cloud'}</p></div><span className={styles.timer}>{Math.floor(progress)}s / {currentVideo.durationSeconds}s</span></div><div className={styles.progressTrack}><span style={{ width: `${Math.min(100, (progress / Math.max(1, currentVideo.durationSeconds)) * 100)}%` }} /></div><div className={styles.videoFrame}><video
@@ -425,11 +447,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       className={styles.video}
       src={videoSource}
       preload="auto"
+      muted={false}
       controls={false}
       controlsList="nodownload noplaybackrate nofullscreen"
       disablePictureInPicture
       onContextMenu={(event) => event.preventDefault()}
-      onTimeUpdate={(event) => checkpoint(currentVideo.id, event.currentTarget.currentTime)}
+      onTimeUpdate={(event) => checkpoint(currentVideo.id, event.currentTarget.currentTime, currentVideo.durationSeconds)}
       onPause={() => { if (armedRef.current && !internalMediaChangeRef.current && !videoRef.current?.ended) void invalidate('unexpected-pause'); }}
       onSeeking={() => { if (armedRef.current && !internalMediaChangeRef.current) void invalidate('seeking-detected'); }}
       onRateChange={(event) => { if (armedRef.current && event.currentTarget.playbackRate !== 1) void invalidate('rate-changed'); }}
@@ -437,7 +460,17 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       onPlaying={() => playing(currentVideo.id)}
       onError={() => void invalidate('media-error')}
       onEnded={() => void ended()}
-    /></div></main>}
+    />{nextVideo && nextSource && <video
+      key={nextVideo.id}
+      className={styles.videoPreload}
+      src={nextSource}
+      preload="auto"
+      muted
+      controls={false}
+      disablePictureInPicture
+      aria-hidden="true"
+      tabIndex={-1}
+    />}</div></main>}
     {phase === 'post-study' && <main className={styles.postShell}><section className={styles.postCard}><header className={styles.postHeader}><span>Post-study</span><h1>Trải nghiệm của bạn</h1><p>Hãy trả lời dựa trên playlist vừa xem. Không có câu trả lời đúng hoặc sai. Quy tắc tập trung vẫn còn hiệu lực đến khi gửi thành công.</p></header>{error && <p className={styles.error}>{error}</p>}<PostStudyForm busy={busy} onSubmit={(answers, timing) => void submitPostStudy(answers, timing)} /></section></main>}
   </div>;
 }

@@ -153,6 +153,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     telemetryFlushSeconds: runtimeConfig.telemetryFlushSeconds,
     playbackSampleSeconds: runtimeConfig.playbackSampleSeconds,
     maxBufferingSeconds: runtimeConfig.maxBufferingSeconds,
+    maxStartupSeconds: runtimeConfig.maxStartupSeconds,
     readinessSampleBytes: runtimeConfig.readinessSampleBytes,
     readinessTimeoutSeconds: runtimeConfig.readinessTimeoutSeconds,
     streamBitrateMargin: runtimeConfig.streamBitrateMargin,
@@ -188,6 +189,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     if (number(snapshot.telemetryFlushSeconds) > 0) policy.telemetryFlushSeconds = number(snapshot.telemetryFlushSeconds);
     if (number(snapshot.playbackSampleSeconds) > 0) policy.playbackSampleSeconds = number(snapshot.playbackSampleSeconds);
     if (number(snapshot.maxBufferingSeconds) > 0) policy.maxBufferingSeconds = number(snapshot.maxBufferingSeconds);
+    if (number(snapshot.maxStartupSeconds) > 0) policy.maxStartupSeconds = number(snapshot.maxStartupSeconds);
     if (number(snapshot.connectionTimeoutSeconds) > 0) policy.connectionTimeoutSeconds = number(snapshot.connectionTimeoutSeconds);
   }
   const combination = assignment ? await dbCombination(assignment.combinationId, assignment.combinationVersion) : null;
@@ -362,6 +364,7 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     telemetryFlushSeconds: config.telemetryFlushSeconds,
     playbackSampleSeconds: config.playbackSampleSeconds,
     maxBufferingSeconds: config.maxBufferingSeconds,
+    maxStartupSeconds: config.maxStartupSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,

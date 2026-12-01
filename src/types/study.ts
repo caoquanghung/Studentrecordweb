@@ -119,6 +119,7 @@ export interface StudyStatus {
     telemetryFlushSeconds: number;
     playbackSampleSeconds: number;
     maxBufferingSeconds: number;
+    maxStartupSeconds: number;
     readinessSampleBytes: number;
     readinessTimeoutSeconds: number;
     streamBitrateMargin: number;

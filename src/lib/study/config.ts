@@ -7,6 +7,8 @@ export interface StudyConfig {
   telemetryFlushSeconds: number;
   playbackSampleSeconds: number;
   maxBufferingSeconds: number;
+  /** Grace before a video's first frame; separate from the mid-playback stall limit. */
+  maxStartupSeconds: number;
   readinessTtlSeconds: number;
   readinessSampleBytes: number;
   readinessTimeoutSeconds: number;
@@ -62,6 +64,7 @@ export function getStudyConfig(): StudyConfig {
     telemetryFlushSeconds: positiveInteger('STUDY_TELEMETRY_FLUSH_SECONDS', 5),
     playbackSampleSeconds: positiveInteger('STUDY_PLAYBACK_SAMPLE_SECONDS', 1),
     maxBufferingSeconds: positiveInteger('STUDY_MAX_BUFFERING_SECONDS', 5),
+    maxStartupSeconds: positiveInteger('STUDY_MAX_STARTUP_SECONDS', 15),
     readinessTtlSeconds: positiveInteger('STUDY_READINESS_TTL_SECONDS', 120),
     readinessSampleBytes: positiveInteger('STUDY_READINESS_SAMPLE_BYTES', 1_048_576),
     readinessTimeoutSeconds: positiveInteger('STUDY_READINESS_TIMEOUT_SECONDS', 15),
