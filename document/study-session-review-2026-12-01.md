@@ -72,19 +72,19 @@ Phía server ([0001_initial_study.sql](../database/migrations/0001_initial_study
 - Ví dụ người tham gia sẽ thấy: "Không thể khởi động toàn màn hình/phát video: The study attempt could not be started." Họ không biết lý do là hết hạn kiểm tra mạng hay hết suất.
 - **Hướng sửa:** thêm bảng chuyển mã lỗi (`READINESS_REQUIRED`, `RESERVATION_EXPIRED`, `NO_CAPACITY`…) thành câu tiếng Việt kèm việc cần làm tiếp.
 
-**7. Kiểm tra streaming còn hẹp so với spec §7.2** ([readiness-client.ts](../src/lib/study/readiness-client.ts))
+**7. [Đã sửa 2026-12-01; độ trễ khởi động vẫn chưa được đo] Kiểm tra streaming còn hẹp so với spec §7.2** ([readiness-client.ts](../src/lib/study/readiness-client.ts))
 
 - Chỉ tải thử 1 MiB đầu của video đầu. Không kiểm tra các video sau còn truy cập được.
 - `canPlayType` chỉ xét MIME (`video/mp4`) mà không xét codec.
 - **Hướng sửa:** gửi một range request 1 byte tới mọi video, và lưu chuỗi codecs trong metadata.
 
-**8. Server không kiểm tra độ phủ của lượt xem** (spec §10.3, "contiguous coverage")
+**8. [Đã sửa 2026-12-01] Server không kiểm tra độ phủ của lượt xem** (spec §10.3, "contiguous coverage")
 
 - Điều kiện hoàn thành chỉ gồm `video_ended` đủ và đúng thứ tự, cộng thời gian trôi qua ≥ 90% tổng thời lượng. Thời gian trôi qua tính cả lúc buffering.
 - Các checkpoint 1 giây/lần đã được ghi nhưng server không dùng tới.
 - **Hướng sửa:** kiểm tra checkpoint của mỗi video không có khoảng trống quá N giây, và checkpoint cuối gần bằng thời lượng video.
 
-**9. Quy trình ZIP còn nặng** ([zip-client.ts](../src/lib/study/zip-client.ts))
+**9. [Đã sửa 2026-12-01 cho Chrome/Edge; giải nén ZIP vẫn chạy trên main thread] Quy trình ZIP còn nặng** ([zip-client.ts](../src/lib/study/zip-client.ts))
 
 - Tải ZIP xong, người tham gia phải tự chọn lại đúng file đó để import.
 - Firefox và Safari không có `showSaveFilePicker`, nên chỉ dùng được cách dự phòng giới hạn 256 MiB. Bài giảng thật nhiều khả năng lớn hơn, nên sẽ không tải được.

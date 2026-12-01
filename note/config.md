@@ -179,6 +179,7 @@ These are implemented defaults in [config.ts](../src/lib/study/config.ts), excep
 | `STUDY_PLAYBACK_SAMPLE_SECONDS` | `1` | Playback checkpoint interval |
 | `STUDY_MAX_BUFFERING_SECONDS` | `5` | Maximum continuous mid-playback buffering before invalidation |
 | `STUDY_MAX_STARTUP_SECONDS` | `15` | Maximum wait for a video's first frames before invalidation |
+| `STUDY_MAX_COVERAGE_GAP_SECONDS` | `5` | Largest forward jump between playback checkpoints still counted as contiguous viewing; must exceed `STUDY_PLAYBACK_SAMPLE_SECONDS` |
 | `STUDY_READINESS_TTL_SECONDS` | `120` | Preparation result lifetime |
 | `STUDY_READINESS_SAMPLE_BYTES` | `1048576` | Representative network probe size |
 | `STUDY_READINESS_TIMEOUT_SECONDS` | `15` | Network probe timeout |

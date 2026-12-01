@@ -91,6 +91,8 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Hot path identity:** heartbeat and telemetry routes use `runSessionApi` / `getSessionContext` (session only). Do not move them back to `runApi`: that path calls Clerk `users.getUser` and writes `app_users`/`invitations`/`participants` on every request, which risks Clerk rate limits with many concurrent participants.
 - **Readiness TTL:** server readiness evidence lasts 120 s; `StudyRuntime.start()` refreshes it after entering fullscreen. Demo mode ignores the TTL, so demo runs cannot reveal TTL regressions.
 - **Testing unload in demo E2E:** demo identity comes from the `x-studentweb-demo-email` header that Playwright injects; `keepalive` requests sent while a page unloads do not carry it (and Playwright does not report them). Test unload invalidation with the default `student.demo@example.com` identity.
+- **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `chunk-digest.js` and its parity unit test).
+- **Demo fixture durations:** the demo videos (MDN `flower.mp4`) are 5.055 s long, so fixtures declare 5 s. With the viewing coverage check, declared durations must match the media or completion fails.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps
