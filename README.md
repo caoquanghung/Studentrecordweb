@@ -9,7 +9,7 @@ What is actually implemented versus specified is tracked in [`document/implement
 
 The application is a Next.js 16/React 19/TypeScript project using Clerk, Neon PostgreSQL, native video playback, IndexedDB telemetry queues, `client-zip`, and `zip.js`. It includes the participant consent/pre-study/assignment/preparation/strict playback/post-study lifecycle and the initial invitation, combination, participant inspection, and CSV/JSON admin features.
 
-This is a runnable implementation baseline, not approval to collect research data. The consent copy is still a draft, and the production assignment algorithm, processed combination metadata, institutional contacts/policy, credentials, and deployment qualification remain explicit integration work.
+This is a runnable implementation baseline, not approval to collect research data. The consent copy is still a draft, and processed combination metadata, institutional contacts/policy, credentials, and deployment qualification remain explicit integration work.
 
 ## Local demo
 
@@ -39,7 +39,7 @@ npm run db:verify
 4. Provision an administrator through a signed Clerk claim using `appRole: "admin"`, or set an existing `app_users.role` to `admin` through a trusted operational process. There is no public admin signup.
 5. Configure `NEXT_PUBLIC_APP_URL` so Clerk invitation redirects use the deployed origin.
 6. Import immutable combination versions, videos, manifests, byte sizes, and chunk digests from the future processing pipeline. Combinations created in the initial admin UI are disabled placeholders and cannot be enabled while empty.
-7. Replace the selector adapter in `requestAssignment`. Set `STUDY_ASSIGNMENT_MODE=configured`; until a real adapter is connected, assignment intentionally returns `ALGORITHM_NOT_CONFIGURED`.
+7. Set `STUDY_ASSIGNMENT_MODE=configured`. Assignment then uses the `least-assigned-v1` selector in [`src/lib/study/assignment-selector.ts`](src/lib/study/assignment-selector.ts): the eligible combination with the fewest completed plus held runs. To change the algorithm, implement another `CombinationSelector` and return it from `selectorForMode`; quota is enforced separately by `reserve_study_assignment`.
 
 Production builds reject the development selector. Never collect study data with demo mode, fixture media, draft consent text, or an unreviewed assignment adapter.
 
@@ -73,7 +73,7 @@ node --env-file=.env.local scripts/import-recordweb-test-combination.mjs \
   --recording <recording-uuid> --recording <another-recording-uuid>
 ```
 
-The default verifies without writing. Add `--apply` to import the immutable version. Imports are idempotent for unchanged resources and create a disabled combination with quota zero. The assignment algorithm remains deferred; this helper does not make a playlist automatically assignable. Source files must remain available at their existing Blob URLs. The helper is bounded to five files of at most 32 MiB each for smoke tests.
+The default verifies without writing. Add `--apply` to import the immutable version. Imports are idempotent for unchanged resources and create a disabled combination with quota zero. This helper does not make a playlist assignable; an admin must enable it and raise its quota. Source files must remain available at their existing Blob URLs. The helper is bounded to five files of at most 32 MiB each for smoke tests.
 
 ## Cleanup and exports
 

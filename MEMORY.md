@@ -43,9 +43,9 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 2. **Reservations are persisted state:** the 30-minute reservation (`STUDY_RESERVATION_DURATION_SECONDS=1800`) is a deadline to *start*. Refreshing, preparing a ZIP, or retrying never extends it. A valid run that started before the deadline may finish after it.
 3. **Strict period:** it runs from Start Study through successful post-study submission. Any interruption invalidates the attempt, deletes its viewing telemetry, and requires a full replay. Consent, pre-study, and saved post-study answers are preserved.
 4. **Stale writes:** late events for an invalid attempt are rejected and can never recreate purged telemetry.
-5. **Fail closed:** production requires Clerk, the database, and `STUDY_ASSIGNMENT_MODE=configured`. Until a real selector exists, assignment returns `503 ALGORITHM_NOT_CONFIGURED`. The development stub is rejected in production builds.
+5. **Fail closed:** production requires Clerk, the database, and `STUDY_ASSIGNMENT_MODE=configured`. The development stub is rejected in production builds.
 6. **Media placement:** large media never goes through PostgreSQL or JSON bodies. ZIP import is local only, using OPFS or a 256 MiB Blob fallback.
-7. **Assignment code is a placeholder:** the selector is intentionally unimplemented (owner decision). The dev stub lives inline in `requestAssignment` ([src/lib/study/repository.ts](src/lib/study/repository.ts)). Spec §6.4 expects a separate `selectCombination(...)` interface. Create that interface before plugging in the algorithm.
+7. **Assignment algorithm (owner decision 2026-12-01):** `least-assigned-v1` picks the eligible combination with the fewest completed + held runs (ties: fewer completed, then lowest ID). It lives behind the `CombinationSelector` interface in [src/lib/study/assignment-selector.ts](src/lib/study/assignment-selector.ts); `requestAssignment` only gathers snapshots and reserves, with up to 10 re-selection rounds. Swap algorithms there, never inside the quota SQL. Balancing is best effort under concurrency; quota is exact. Selectors must not copy pre-study answers into `selector_metadata`.
 8. **Admin provisioning:** an admin is identified by a signed Clerk claim `appRole: "admin"` or by `app_users.role = 'admin'`. There is no public admin signup. Admins opening `/` are redirected to `/admin`; `/?preview=participant` shows the participant view.
 9. **Migrations:** `0001_initial_study` is applied to the hosted database and must not be edited. Add new ordered migrations, and never auto-migrate an unknown database.
 
@@ -66,8 +66,8 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 - [x] Participant lifecycle: invitation gate, consent, pre-study, atomic reservation, cloud and ZIP readiness, strict fullscreen playback, heartbeat/lease, invalidation with purge, post-study, and idempotent completion.
 - [x] Admin: invitations, combinations and quota, participant list and detail, CSV/JSON export, audit log.
 - [x] Deployment, database migration, and test-content import script.
-- [x] Unit tests (8 files) and 2 demo-mode E2E tests pass (last recorded run).
-- [ ] Assignment selector interface and the owner's algorithm.
+- [x] Unit tests (9 files, 36 tests, passing 2026-12-01) and 2 demo-mode E2E tests (last recorded run).
+- [x] Assignment selector interface and the owner's `least-assigned-v1` algorithm (code; not yet deployed).
 - [ ] Post-study draft autosave and reuse after a retry.
 - [ ] ZIP extraction in a worker; prepared package that survives reload; OPFS cleanup.
 - [ ] Consent Decline action; assent and guardian flow (awaiting owner R-05).
@@ -92,6 +92,6 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 
 1. Provision the first admin if it does not exist yet. Then test an invitation end to end on the hosted site.
 2. Create an isolated test database and run `npm run test:db`.
-3. Introduce the `selectCombination(...)` interface (spec §6.4) so the owner's algorithm can plug in.
+3. Deploy the assignment selector, then test an assignment end to end with a real enabled combination.
 4. Implement post-study draft autosave and prefill (spec §8.4, A-16).
 5. Obtain owner decisions on R-01…R-11 (consent and assent, form wording, lecture topics, thresholds, retention) before collecting real data.

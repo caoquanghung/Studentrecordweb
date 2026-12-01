@@ -8,6 +8,7 @@ import type {
 } from '@/types/study';
 import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
+import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 
 interface DemoParticipant {
   id: string;
@@ -173,8 +174,17 @@ export function demoAssign(email: string) {
   expire(item);
   if (!item.preStudy) throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form first.');
   if (item.assignment && item.assignment.status !== 'released') return clone(item.assignment);
-  const candidate = state.combinations.filter((value) => value.enabled && value.completedCount + value.heldCount < value.targetQuota)
-    .sort((a, b) => (b.targetQuota - b.completedCount - b.heldCount) - (a.targetQuota - a.completedCount - a.heldCount))[0];
+  const selection = leastAssignedSelector.select({
+    participantId: item.id,
+    preStudyResponse: item.preStudy,
+    eligibleCombinationSnapshots: state.combinations.filter((value) => value.enabled).map((value) => ({
+      combinationId: value.id, version: value.version, targetQuota: value.targetQuota,
+      completedCount: value.completedCount, heldCount: value.heldCount,
+    })),
+  });
+  const candidate = selection.kind === 'selected'
+    ? state.combinations.find((value) => value.id === selection.combinationId)
+    : undefined;
   if (!candidate) throw new StudyError(409, 'NO_CAPACITY', 'No combination currently has an available slot.');
   const assignedAt = now();
   item.assignment = {

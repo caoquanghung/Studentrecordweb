@@ -60,7 +60,7 @@ The integration also supplied Neon Auth environment variables. Student Web conti
 - Two existing composite MP4 videos, total duration `23.4664` seconds.
 - Exact HTTP byte ranges (`206`), content lengths/MIME, CORS for the Student Web origin, and chunk hashes verified.
 - Trusted package manifest and manifest SHA-256 stored in the separate Student Web database.
-- The combination is disabled with target quota zero; no assignment algorithm has been added or enabled.
+- The combination is disabled with target quota zero, so the assignment selector never picks it.
 - Record Web's database and recording sharing flags were not modified. No Record Web credentials were added to Student Web or Vercel.
 - Reproducible provisioning helper: `scripts/import-recordweb-test-combination.mjs` (verification by default, explicit `--apply` for the destination import).
 - Full authenticated playback/ZIP browser verification remains pending a provisioned administrator and a separately approved assignment test path.
@@ -70,7 +70,7 @@ The integration also supplied Neon Auth environment variables. Student Web conti
 1. Done (verified 2026-12-01): Clerk keys are set on the linked Vercel project and the hosted `/sign-in` page renders Clerk.
 2. Provision the first administrator (not yet recorded) and test an invitation end to end.
 3. Before authenticated Preview deployments, add the Clerk secret key and an isolated database to Preview.
-4. The owner deferred the assignment algorithm; keep the current placeholder behavior. A real selector and processed study media are still required for an end-to-end real study.
+4. Deploy the `least-assigned-v1` selector (implemented 2026-12-01). Processed study media are still required for an end-to-end real study.
 
 ## Cleanup on Hobby
 
@@ -87,7 +87,7 @@ The initial production deployment is Ready at <https://studentweb-ruddy.vercel.a
 - The Vercel Node 24 production build and TypeScript compilation passed.
 - Deployment input verification confirmed all `.env*` files, internal notes, test output and local build caches were excluded by `.vercelignore`.
 - At this initial deployment (2026-11-10) Clerk keys were missing and external checks received HTTP `503` with `AUTH_NOT_CONFIGURED`. Clerk has since been configured (verified 2026-12-01).
-- The owner explicitly deferred the assignment algorithm. Even with Clerk configured, assignment remains `ALGORITHM_NOT_CONFIGURED` until that integration is supplied.
+- The deployed build predates the assignment selector and returns `ALGORITHM_NOT_CONFIGURED`. The `least-assigned-v1` selector was implemented on 2026-12-01 and takes effect after the next deployment.
 
 Vercel authentication, project creation, Git connection, build configuration, baseline environment configuration, Neon Free provisioning, database migration/verification, Vercel URL selection, test-media import and initial deployment are complete. Full authenticated participant runtime qualification is pending.
 

@@ -13,7 +13,6 @@ The current `studentweb` source includes Clerk-aware RBAC, invitation membership
 
 The following remain deliberate production gates rather than silently simulated functionality:
 
-- connect the owner's assignment/balancing algorithm in place of `ALGORITHM_NOT_CONFIGURED`;
 - ingest real immutable combination/media manifests and pipeline-produced hashes;
 - approve and version the final consent, contacts, retention, withdrawal and age/permission procedure;
 - configure and qualify Clerk, Neon, media CORS/range behavior, invitation delivery and the cleanup scheduler;

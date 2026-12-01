@@ -20,10 +20,10 @@ This guide describes the existing deployment and the configuration still needed.
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
 | First administrator | Not recorded | Confirm with the owner whether one exists; otherwise provision it as described in Section 2.3 |
 | Scheduled cleanup | Done | cron-job.org job `studentweb cleanup` calls the endpoint every minute; first runs returned `200` (2026-12-01). See Section 7. |
-| Assignment algorithm | Deferred by owner | Keep the explicit placeholder |
+| Assignment algorithm | Done in code (2026-12-01) | `least-assigned-v1`; not yet deployed. See Section 5 |
 | Real study content/forms | Pending before data collection | Approve final media, consent and questionnaire versions |
 
-On 2026-11-10, external checks returned HTTP `503` with `AUTH_NOT_CONFIGURED` because the Clerk keys were missing. Clerk is now configured on the hosted deployment. The next access step is the first administrator. Assignment still returns `ALGORITHM_NOT_CONFIGURED` until its separate implementation is supplied.
+On 2026-11-10, external checks returned HTTP `503` with `AUTH_NOT_CONFIGURED` because the Clerk keys were missing. Clerk is now configured on the hosted deployment. The next access step is the first administrator. The deployed build predates the assignment selector and still returns `ALGORITHM_NOT_CONFIGURED` until the selector change is deployed.
 
 ## 2. Clerk configuration
 
@@ -152,17 +152,19 @@ When adding more test content, see [the import helper](../scripts/import-recordw
 
 For real study content, provide immutable combination versions, ordered video metadata, accurate durations/sizes, a ZIP manifest and its integrity data through the future processing pipeline. Keep the source videos available for as long as their assigned content versions are in use.
 
-## 5. Assignment: intentionally deferred
+## 5. Assignment
 
-The owner has deferred the assignment algorithm. Keep:
+Keep:
 
 ```env
 STUDY_ASSIGNMENT_MODE=configured
 ```
 
-The current `requestAssignment` implementation in [repository.ts](../src/lib/study/repository.ts) returns `503 ALGORITHM_NOT_CONFIGURED` in that mode. The separate PostgreSQL reservation/locking functions and schema already exist, but the production selector adapter has not been supplied.
+In that mode `requestAssignment` in [repository.ts](../src/lib/study/repository.ts) uses the owner-approved `least-assigned-v1` selector ([assignment-selector.ts](../src/lib/study/assignment-selector.ts), decided 2026-12-01): among enabled combinations with content and a free slot, it picks the one with the fewest completed plus currently held runs. Quota is still enforced atomically by `reserve_study_assignment`. Each assignment records `selector_version = 'least-assigned-v1'` and the selection result in `selector_metadata`.
 
-Do not use `development-stub` as a hosted workaround: production builds reject it, including Vercel Preview builds. The stub is available only for non-production local development. Connecting a real selector or an explicit authenticated test assignment path is later implementation work, not another environment-variable value.
+A combination receives participants only when an admin enables it and its quota is above its completed plus held count. The current test playlist is disabled with quota `0`, so it is never assigned.
+
+Do not use `development-stub` as a hosted workaround: production builds reject it, including Vercel Preview builds. That mode picks the first eligible combination by ID and is for local development only.
 
 ## 6. Study policy settings
 

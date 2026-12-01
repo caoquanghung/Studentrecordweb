@@ -24,6 +24,17 @@ class StudyError extends Error {
   }
 }
 
+const selectorSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/assignment-selector.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadSelector() {
+  const exported = { exports: {} };
+  vm.runInNewContext(selectorSource, { module: exported, exports: exported.exports });
+  return exported.exports;
+}
+
 function fixture() {
   const exported = { exports: {} };
   vm.runInNewContext(source, {
@@ -49,6 +60,7 @@ function fixture() {
         }) };
       }
       if (name === '@/lib/study/errors') return { StudyError };
+      if (name === '@/lib/study/assignment-selector') return loadSelector();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });

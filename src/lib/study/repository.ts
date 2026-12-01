@@ -5,6 +5,7 @@ import { getDb } from '@/lib/db';
 import type { AuthContext } from '@/lib/auth';
 import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
+import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import * as demo from '@/lib/study/demo-store';
 import type {
   Assignment,
@@ -220,42 +221,66 @@ export async function savePreStudy(context: AuthContext, answers: Record<string,
   return rows[0];
 }
 
+/** Bounded re-selection when a chosen candidate fills or changes before the reservation commits (spec §6.3). */
+const MAX_SELECTION_ROUNDS = 10;
+const RETRYABLE_RESERVATION_ERRORS = new Set(['NO_CAPACITY', 'COMBINATION_UNAVAILABLE', 'COMBINATION_NOT_READY']);
+
+/** Enabled combinations with content and a free slot, with usage counted by server time (spec §6.3). */
+async function eligibleCombinationSnapshots(): Promise<CombinationSnapshot[]> {
+  const sql = getDb();
+  const rows = await sql`SELECT * FROM (
+      SELECT c.id, c.current_version, c.target_quota,
+        (SELECT COUNT(*) FROM assignments a WHERE a.combination_id = c.id AND a.status = 'completed') AS completed_count,
+        (SELECT COUNT(*) FROM assignments a WHERE a.combination_id = c.id AND (
+          (a.status IN ('reserved','retry_required') AND a.reservation_expires_at > clock_timestamp())
+          OR (a.status = 'active' AND (a.reservation_expires_at > clock_timestamp() OR EXISTS (
+            SELECT 1 FROM attempts t WHERE t.assignment_id = a.id AND t.status IN ('watching','post_study','completing')
+              AND t.lease_expires_at > clock_timestamp()
+          )))
+        )) AS held_count
+      FROM combinations c
+      WHERE c.enabled AND EXISTS (
+        SELECT 1 FROM combination_videos cv
+        WHERE cv.combination_id = c.id AND cv.combination_version = c.current_version
+      )
+    ) s WHERE s.completed_count + s.held_count < s.target_quota ORDER BY s.id;`;
+  return rows.map((row) => ({
+    combinationId: text(row.id), version: number(row.current_version), targetQuota: number(row.target_quota),
+    completedCount: number(row.completed_count), heldCount: number(row.held_count),
+  }));
+}
+
 export async function requestAssignment(context: AuthContext) {
   if (context.demo) return demo.demoAssign(context.email);
   const pid = await participantId(context);
   const config = getStudyConfig();
-  if (config.assignmentMode !== 'development-stub') {
-    throw new StudyError(503, 'ALGORITHM_NOT_CONFIGURED', 'The production assignment algorithm has not been connected.');
-  }
+  const selector = selectorForMode(config.assignmentMode);
   const sql = getDb();
-  const prerequisites = await sql`SELECT EXISTS (
-      SELECT 1 FROM form_responses f JOIN study_config sc ON sc.id = 'default'
-      WHERE f.participant_id = ${pid}::uuid AND f.form_kind = 'pre_study'
-        AND f.form_version = sc.pre_study_version AND f.status = 'submitted'
-    ) AS ready;`;
-  if (!prerequisites[0]?.ready) {
+  const preStudy = await sql`SELECT f.answers FROM form_responses f JOIN study_config sc ON sc.id = 'default'
+    WHERE f.participant_id = ${pid}::uuid AND f.form_kind = 'pre_study'
+      AND f.form_version = sc.pre_study_version AND f.status = 'submitted' LIMIT 1;`;
+  if (!preStudy[0]) {
     throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form before assignment.');
   }
-  const candidates = await sql`SELECT c.id, c.current_version FROM combinations c
-    WHERE c.enabled AND EXISTS (
-      SELECT 1 FROM combination_videos cv
-      WHERE cv.combination_id = c.id AND cv.combination_version = c.current_version
-    ) AND c.target_quota > (
-      SELECT COUNT(*) FROM assignments a WHERE a.combination_id = c.id AND (
-        a.status = 'completed' OR (a.status IN ('reserved','retry_required') AND a.reservation_expires_at > clock_timestamp())
-        OR (a.status = 'active' AND (a.reservation_expires_at > clock_timestamp() OR EXISTS (
-          SELECT 1 FROM attempts t WHERE t.assignment_id = a.id AND t.status IN ('watching','post_study','completing')
-            AND t.lease_expires_at > clock_timestamp()
-        )))
-      )
-    ) ORDER BY c.id LIMIT 10;`;
-  for (const candidate of candidates) {
-    const rows = await sql`SELECT reserve_study_assignment(${pid}::uuid, ${text(candidate.id)}::uuid,
-      ${number(candidate.current_version)}, 'development-stub-v1', '{}'::jsonb,
+  const preStudyResponse = jsonObject(preStudy[0].answers);
+  const excluded = new Set<string>();
+  for (let round = 0; round < MAX_SELECTION_ROUNDS; round += 1) {
+    const snapshots = (await eligibleCombinationSnapshots()).filter((item) => !excluded.has(item.combinationId));
+    const selection = selector.select({ participantId: pid, preStudyResponse, eligibleCombinationSnapshots: snapshots });
+    if (selection.kind === 'no_eligible_combination') break;
+    const chosen = snapshots.find((item) => item.combinationId === selection.combinationId);
+    if (!chosen) {
+      throw new StudyError(500, 'SELECTOR_INVALID_RESULT', 'The assignment selector returned an ineligible combination.');
+    }
+    const rows = await sql`SELECT reserve_study_assignment(${pid}::uuid, ${chosen.combinationId}::uuid,
+      ${chosen.version}, ${selector.algorithmVersion}, ${JSON.stringify(selection.metadata)}::jsonb,
       ${config.reservationDurationSeconds}) AS result;`;
     const result = jsonObject(rows[0]?.result);
     if (result.assignment) return mapAssignment(jsonObject(result.assignment));
-    if (result.error !== 'NO_CAPACITY') throw new StudyError(409, text(result.error), 'The selected combination is unavailable.');
+    if (!RETRYABLE_RESERVATION_ERRORS.has(text(result.error))) {
+      throw new StudyError(409, text(result.error) || 'ASSIGNMENT_FAILED', 'The selected combination is unavailable.');
+    }
+    excluded.add(chosen.combinationId);
   }
   throw new StudyError(409, 'NO_CAPACITY', 'No combination currently has an available slot.');
 }

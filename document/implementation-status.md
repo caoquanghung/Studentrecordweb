@@ -36,12 +36,11 @@ The core participant lifecycle and the database concurrency model are implemente
 
 The main gaps are:
 
-1. There is no replaceable assignment selector interface (§4).
-2. The client does not use post-study drafts (§5.6).
-3. Several technical-design client techniques are absent (§5.4, §5.5).
-4. Admin features are narrower than spec §11 (§6).
-5. The questionnaires deviate from Appendices B/C (§5.3).
-6. Most of the planned race and browser tests do not exist (§8).
+1. The client does not use post-study drafts (§5.6).
+2. Several technical-design client techniques are absent (§5.4, §5.5).
+3. Admin features are narrower than spec §11 (§6).
+4. The questionnaires deviate from Appendices B/C (§5.3).
+5. Most of the planned race and browser tests do not exist (§8).
 
 Rows marked **Undocumented** and section 7 list implemented behavior that the documents do not yet describe. Section 9 lists the document corrections that follow.
 
@@ -52,7 +51,7 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | Identity, roles, invitations | Partial | No resend/revoke; `send_failed` blocks sign-in |
 | Consent and age/permission | Partial | No Decline action, assent, or guardian route |
 | Pre-study / post-study forms | Partial | Field deviations; no draft autosave or reuse |
-| Assignment and reservation | Partial | Selector interface missing; idempotency keys unused |
+| Assignment and reservation | Partial | Idempotency keys unused |
 | Readiness and media preparation | Partial | First-video probe only; ZIP not in a worker; prepared package not reload-safe |
 | Strict attempt and liveness | Done | No second-tab coordination; no Stop Study action |
 | Telemetry and purge | Done | Narrow event catalog; purge always synchronous |
@@ -68,10 +67,11 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | Atomic reservation with quota recheck at commit | Spec §6.3, TD §6.2 | Done | `reserve_study_assignment` in [0001_initial_study.sql:225](../database/migrations/0001_initial_study.sql#L225): it takes a participant advisory lock, locks the combination row with `FOR UPDATE`, and counts held slots using server time. |
 | One current assignment / one active attempt per participant | Spec §6.3 | Done | Partial unique indexes `assignments_one_current_per_participant` and `attempts_one_active_per_assignment`. |
 | Configurable reservation duration, deadline stored per assignment | Spec §6.1, C-06 | Done | `STUDY_RESERVATION_DURATION_SECONDS`. The assignment stores the deadline but not the effective duration or config version. |
-| Deadline behaviors (expire, retry within deadline, release after deadline, long valid run) | Spec §6.2 | Done | Implemented in the SQL lifecycle functions and in `reconcileParticipantState` ([repository.ts:119](../src/lib/study/repository.ts#L119)). |
-| Replaceable `selectCombination(...)` interface separate from quota enforcement | Spec §6.4 | **Missing** | No such interface exists. The development stub is inlined in `requestAssignment` ([repository.ts:223](../src/lib/study/repository.ts#L223)): it picks the first enabled combination with capacity by `ORDER BY c.id`. The pre-study response, quota snapshot, and algorithm version are not passed to any selector. Selector metadata is stored as `'{}'`. |
-| Production mode fails closed (`ALGORITHM_NOT_CONFIGURED`) | Spec §6.4 | Done | Production builds reject `development-stub` ([config.ts](../src/lib/study/config.ts)). |
-| Bounded retry when a candidate fills | Spec §6.3 | Done | Iterates up to 10 candidates and returns `NO_CAPACITY`. |
+| Deadline behaviors (expire, retry within deadline, release after deadline, long valid run) | Spec §6.2 | Done | Implemented in the SQL lifecycle functions and in `reconcileParticipantState` ([repository.ts:120](../src/lib/study/repository.ts#L120)). |
+| Replaceable `selectCombination(...)` interface separate from quota enforcement | Spec §6.4 | Done | `CombinationSelector` in [assignment-selector.ts](../src/lib/study/assignment-selector.ts). `requestAssignment` ([repository.ts:253](../src/lib/study/repository.ts#L253)) passes the participant ID, the submitted pre-study answers and eligible combination snapshots, then reserves through `reserve_study_assignment`. Deviation from the spec signature: quota statistics travel inside each snapshot (`completedCount`, `heldCount`, `targetQuota`), and `algorithmVersion` is a property of the selector rather than an input. The algorithm version is stored in `assignments.selector_version` and the selection result in `selector_metadata` (no questionnaire answers). |
+| Owner's assignment algorithm | Spec §6.4 | Done | Owner decision 2026-12-01: `least-assigned-v1` ([assignment-selector.ts:55](../src/lib/study/assignment-selector.ts#L55)) picks the eligible combination with the fewest completed plus held runs; ties prefer fewer completed runs, then the lowest ID. Used when `STUDY_ASSIGNMENT_MODE=configured` and in demo mode. Balancing is best effort under concurrency (simultaneous requests may pick the same combination); quota stays exact. |
+| Production mode fails closed | Spec §6.4 | Done | Production builds reject `development-stub` ([config.ts](../src/lib/study/config.ts)); that mode uses the first-eligible-by-ID stub (`development-stub-v1`) for local development only. `ALGORITHM_NOT_CONFIGURED` is no longer returned now that a selector exists. |
+| Bounded retry when a candidate fills | Spec §6.3 | Done | Up to 10 rounds. Each round re-reads fresh snapshots and excludes combinations that returned `NO_CAPACITY`, `COMBINATION_UNAVAILABLE` or `COMBINATION_NOT_READY`; then returns `NO_CAPACITY`. |
 | Idempotency keys with request digest | TD §6.3, §13 | **Missing** | The `idempotency_keys` table ([0001_initial_study.sql:205](../database/migrations/0001_initial_study.sql#L205)) is never read or written. The client sends `idempotencyKey`, but the server ignores it. Duplicate requests are made safe by state checks only. |
 | Quota reduction protection | Spec §6.3 | Done | `adminUpdateCombination` rejects a quota below completed + held. Note that it counts every `active` assignment, regardless of lease. |
 | Admin-created combinations are disabled placeholders until real content exists | Spec §7.1, R-09 | Done | Enabling a combination with zero videos returns `COMBINATION_NOT_READY`. |
@@ -85,7 +85,7 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | Clerk sign-in with a verified primary email | Spec §5.1, C-01 | Done | [auth.ts](../src/lib/auth.ts). |
 | Invitation membership enforced server-side | Spec §5.1, A-01 | Done | `bootstrap` returns `INVITATION_REQUIRED` for uninvited students. |
 | Admin role only from trusted claim or DB row | Spec §5.1 | Done | [roles.ts](../src/lib/auth/roles.ts) and `app_users.role`; client values never grant admin. |
-| Invitation delivery adapter (`InvitationEmailProvider`) | TD §5.1 | Partial | Delivery calls the Clerk invitations API directly (`adminCreateInvitation`, [repository.ts:490](../src/lib/study/repository.ts#L490)). There is no provider abstraction. |
+| Invitation delivery adapter (`InvitationEmailProvider`) | TD §5.1 | Partial | Delivery calls the Clerk invitations API directly (`adminCreateInvitation`, [repository.ts:515](../src/lib/study/repository.ts#L515)). There is no provider abstraction. |
 | Resend and revoke invitations | Spec §11.1 (Proposed) | **Missing** | Once `delivery_status = 'sent'`, a repeated invite returns early without resending. The `revoked` state exists in the schema, but no operation sets it. |
 | Authorized email whose delivery failed can still participate | Spec §5.1 | **Partial (defect)** | `bootstrap` accepts only `pending`/`accepted` invitations, so an invitation in `send_failed` blocks sign-in even though the email is authorized. |
 
@@ -123,7 +123,7 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 | Requirement | Source | Status | Notes |
 | --- | --- | --- | --- |
 | Cloud streaming readiness from asset bitrate × margin | Spec §7.2, TD §7.3 | Partial | Probes one range of the **first video only** ([readiness-client.ts](../src/lib/study/readiness-client.ts)). It does not measure the startup buffer or check that later videos are reachable. |
-| Server revalidation of readiness evidence | — | **Undocumented** | `saveReadiness` ([repository.ts:282](../src/lib/study/repository.ts#L282)) recomputes the required Mbps. It also requires `testedVideoId` to be the first video and the sample to be ≥ 64 KiB. For ZIP, it requires a matching `packageId` and video count. |
+| Server revalidation of readiness evidence | — | **Undocumented** | `saveReadiness` ([repository.ts:307](../src/lib/study/repository.ts#L307)) recomputes the required Mbps. It also requires `testedVideoId` to be the first video and the sample to be ≥ 64 KiB. For ZIP, it requires a matching `packageId` and video count. |
 | A failed stream check still allows ZIP; good network also allows ZIP | C-15, C-16 | Done | Both modes are always selectable. |
 | Audio test before Start Study | Spec §7.4 | Done | Web Audio tone plus explicit confirmation. |
 | ZIP download (streamed to disk, bounded Blob fallback) | TD §8.1 | Done | [zip-client.ts:343](../src/lib/study/zip-client.ts#L343). |
@@ -153,7 +153,7 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 | Requirement | Source | Status | Notes |
 | --- | --- | --- | --- |
 | IndexedDB queue, batched flush, contiguous acknowledgment | TD §10.1 | Done | [telemetry-client.ts](../src/lib/study/telemetry-client.ts). The queue is keyed by attempt ID, not by account. Queues are not cleared on account change (TD §8.4). |
-| Server ingestion locked against invalidation; conflicting reuse rejected | TD §10.3 | Done | `appendEvents` ([repository.ts:354](../src/lib/study/repository.ts#L354)) locks the attempt row with `FOR UPDATE`. |
+| Server ingestion locked against invalidation; conflicting reuse rejected | TD §10.3 | Done | `appendEvents` ([repository.ts:379](../src/lib/study/repository.ts#L379)) locks the attempt row with `FOR UPDATE`. |
 | Event catalog | Spec §9.2 | Partial | Only 7 event types are accepted ([validation.ts:92](../src/lib/study/validation.ts#L92)): `attempt_started`, `playing`, `playback_checkpoint`, `buffering_started`, `buffering_ended`, `video_ended`, `post_study_submitted`. The device summary travels in the `attempt_started` payload (viewport, screen, language, user agent, time zone). Media errors and focus/visibility intervals are not recorded as events, because they invalidate the attempt immediately. Synchronization retry counters are not recorded. |
 | Invalid-attempt purge, synchronous, stale events rejected | Spec §8.3 | Done | The purge-pending/batched path (spec §8.3) is not implemented; deletion is always synchronous. |
 | Invalidation reason retention | Spec §8.3, R-02 | **Undocumented** | Free-text reason codes are stored in `attempts.invalidation_reason`, visible to admins and included in exports. Client codes: `page-hidden`, `window-blurred`, `fullscreen-exited`, `connection-lost`, `page-unloaded`, `page-reloaded`, `unexpected-pause`, `seeking-detected`, `rate-changed`, `media-error`, `buffering-timeout`, `start-failed`, `auto-advance-failed`, `telemetry-sync-failed`, `telemetry-queue-failed`. Server codes: `connection_timeout`. Spec R-02 still lists this as pending owner approval. |
@@ -179,7 +179,7 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 | Held / completed / available counts | Spec §11.2 | Partial | Missing a missing-to-complete column and a last-updated timestamp. |
 | Participant filter by state | Spec §11.3 | Partial | State and text search only; no filter by combination. The reservation deadline is shown on the detail page, not in the list. |
 | Participant detail: answers, assignments, attempts, valid telemetry | Spec §11.3 | Partial | Consent records are **not** returned. |
-| CSV/JSON export with metadata, formula neutralization, pID only | Spec §11.3 | Partial | [repository.ts:671](../src/lib/study/repository.ts#L671), [export.ts](../src/lib/study/export.ts). Export includes participants, assignments, attempts, forms, telemetry, and combination metadata. Consents and readiness results are **not** exported. |
+| CSV/JSON export with metadata, formula neutralization, pID only | Spec §11.3 | Partial | [repository.ts:696](../src/lib/study/repository.ts#L696), [export.ts](../src/lib/study/export.ts). Export includes participants, assignments, attempts, forms, telemetry, and combination metadata. Consents and readiness results are **not** exported. |
 | Separate email-mapping export | Spec §11.3 | Missing | The email mapping is only visible in the live admin pages. |
 | Pagination, streamed export, admin polling | TD §12, §14 | Missing | Lists are capped with `LIMIT 500/1000`. Export is one JSON query. The admin page refreshes only manually. |
 | Admin audit log | Spec §11.3 | Done | Invitations, combination changes, exports. |
@@ -201,13 +201,12 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 
 | Level | Planned (TD §15) | Present |
 | --- | --- | --- |
-| Unit | Policy, roles, validation, queue | Done: 8 files in `tests/unit/`. |
+| Unit | Policy, roles, validation, queue | Done: 9 files in `tests/unit/`, including the assignment selector. |
 | PostgreSQL integration | Last slot, duplicate start, expiry vs start, completion vs invalidation, purge vs insert, stale control, post-study preservation, quota reduction | Partial: 2 tests in [database-races.test.mjs](../tests/integration/database-races.test.mjs) (quota/duplicate reservation; completion vs invalidation). They have **not been run** against an isolated database. |
 | Browser E2E | Invited/uninvited, cloud and ZIP playback, lifecycle violations, account change | Partial: 2 demo-mode tests in [study-flow.spec.ts](../tests/e2e/study-flow.spec.ts). No authenticated or real-media run. |
 
 ## 9. Documents that need correction
 
-- **README:** "Replace the selector adapter in `requestAssignment`" implies an adapter that does not exist. See §4.
 - **Technical design implementation snapshot:** it lists OPFS and IndexedDB as done, which is accurate. It should also note that worker extraction, BroadcastChannel, and idempotency records are not implemented.
 - **Technical design §13:** add `video-complete`.
 - **Technical design §14:** mark the batch, ZIP, and poll settings as code constants or not implemented.
