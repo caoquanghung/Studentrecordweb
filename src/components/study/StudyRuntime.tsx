@@ -5,8 +5,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon } from '@/components/ui/Icon';
 import { studyClient } from '@/lib/study/client';
+import { checkStreamingReadiness } from '@/lib/study/readiness-client';
 import { enqueueTelemetry, flushTelemetry, purgeTelemetryQueue } from '@/lib/study/telemetry-client';
-import { clearPreparedPackage, getPreparedVideoUrl, hasPreparedPackage } from '@/lib/study/zip-client';
+import {
+  clearPreparedPackage,
+  getPreparedVideoUrl,
+  hasPreparedPackage,
+  preparedPackageEvidence,
+} from '@/lib/study/zip-client';
 import type { SourceMode, StudyStatus, TelemetryEvent } from '@/types/study';
 import { PostStudyForm } from './PostStudyForm';
 import styles from './StudyRuntime.module.css';
@@ -27,6 +33,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const lastCheckpointRef = useRef(-1);
   const bufferingTimerRef = useRef<number | null>(null);
   const phaseRef = useRef<RuntimePhase>('loading');
+  const [startStage, setStartStage] = useState('');
   const [status, setStatus] = useState<StudyStatus | null>(null);
   const [phase, setPhase] = useState<RuntimePhase>('loading');
   const [confirmed, setConfirmed] = useState(false);
@@ -183,6 +190,24 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     };
   }, [invalidate, phase, status?.policy?.heartbeatIntervalSeconds, status?.policy?.telemetryFlushSeconds]);
 
+  /**
+   * Readiness evidence expires quickly on the server (STUDY_READINESS_TTL_SECONDS), so it is
+   * refreshed right before Start instead of forcing the participant back to preparation.
+   * Streaming re-measures the network; ZIP re-submits the package verified earlier in this tab.
+   */
+  async function refreshReadiness() {
+    const combination = status?.combination;
+    if (!combination) throw new Error('Playlist không còn khả dụng.');
+    if (initialSourceMode === 'zip') {
+      const evidence = preparedPackageEvidence(status?.participantId ?? '', combination.id, combination.version);
+      if (!evidence) throw new Error('Package ZIP chưa sẵn sàng. Hãy quay lại bước chuẩn bị.');
+      await studyClient.readiness('zip', true, evidence);
+      return;
+    }
+    const metrics = await checkStreamingReadiness(combination, status?.policy);
+    await studyClient.readiness('stream', true, metrics);
+  }
+
   async function start() {
     if (window.innerWidth < 800 || window.innerHeight < 550) {
       setError('Màn hình hiện tại quá nhỏ cho phiên study. Vui lòng dùng laptop và mở rộng cửa sổ.');
@@ -200,11 +225,20 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     setBusy(true);
     setError('');
     let attemptCreated = false;
+    // Names the step that failed so the participant knows whether to retry, re-prepare, or reload.
+    let stage = 'Không thể vào chế độ toàn màn hình';
     try {
+      // Fullscreen first: it needs the click's transient user activation, which the network calls below would outlast.
       await document.documentElement.requestFullscreen();
+      stage = 'Kiểm tra lại nguồn phát không đạt';
+      setStartStage(initialSourceMode === 'zip' ? 'Đang xác nhận package ZIP…' : 'Đang kiểm tra lại kết nối…');
+      await refreshReadiness();
+      stage = 'Server chưa cho phép bắt đầu';
+      setStartStage('Đang bắt đầu…');
       const next = await studyClient.start(initialSourceMode);
       if (!next.attempt) throw new Error('Server không trả về attempt hợp lệ.');
       attemptCreated = true;
+      stage = 'Không thể phát video';
       authorityRef.current = {
         attemptId: next.attempt.id,
         controlVersion: next.attempt.controlVersion,
@@ -234,11 +268,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       await video.play();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Không thể bắt đầu study.';
-      setError(`Không thể khởi động toàn màn hình/phát video: ${message}`);
+      setError(`${stage}: ${message}`);
       if (attemptCreated) await invalidate('start-failed');
       else if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
     } finally {
       setBusy(false);
+      setStartStage('');
     }
   }
 
@@ -354,7 +389,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     <ul className={styles.ruleList}><li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×.</li><li className={styles.rule}><Icon name="check" /> Không chuyển tab, thu nhỏ, tải lại hoặc thoát toàn màn hình.</li><li className={styles.rule}><Icon name="check" /> Không pause, tua, bỏ qua hoặc thay đổi tốc độ.</li><li className={styles.rule}><Icon name="check" /> Sự cố kỹ thuật cũng yêu cầu xem lại playlist từ đầu.</li></ul>
     <label className={styles.confirm}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.</span></label>
     {error && <p className={styles.error}>{error}</p>}
-    <button className={styles.start} type="button" disabled={!confirmed || busy} onClick={() => void start()}><Icon name="play" /> {busy ? 'Đang bắt đầu…' : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
+    <button className={styles.start} type="button" disabled={!confirmed || busy} onClick={() => void start()}><Icon name="play" /> {busy ? (startStage || 'Đang bắt đầu…') : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
   </div></section></div>;
 
   const combination = status?.combination;

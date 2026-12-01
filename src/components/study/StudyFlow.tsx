@@ -7,7 +7,7 @@ import { Icon } from '@/components/ui/Icon';
 import { studyClient } from '@/lib/study/client';
 import { useFormTiming } from '@/lib/study/form-timing';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
-import { downloadStudyPackage, prepareZipPackage } from '@/lib/study/zip-client';
+import { downloadStudyPackage, hasPreparedPackage, prepareZipPackage } from '@/lib/study/zip-client';
 import type { SourceMode, StudyPackageDescriptor, StudyStatus } from '@/types/study';
 import { ParticipantShell, StudyPanel, participantStyles } from './ParticipantShell';
 import styles from './StudyFlow.module.css';
@@ -125,11 +125,16 @@ function AssignmentView({ status, busy, onAssign }: { status: StudyStatus; busy:
   </StudyPanel>;
 }
 
+const ZIP_ALREADY_PREPARED = 'ZIP đã được xác minh trong tab này; không cần import lại. Hệ thống sẽ xác nhận lại package khi bạn bấm Bắt đầu study.';
+
 function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => Promise<void> }) {
-  const [source, setSource] = useState<SourceMode>('stream');
-  const [ready, setReady] = useState(false);
+  // A package verified earlier in this tab (for example before an invalid attempt) stays usable.
+  const zipPrepared = Boolean(status.combination
+    && hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version));
+  const [source, setSource] = useState<SourceMode>(zipPrepared ? 'zip' : 'stream');
+  const [ready, setReady] = useState(zipPrepared);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(zipPrepared ? ZIP_ALREADY_PREPARED : '');
   const [descriptor, setDescriptor] = useState<StudyPackageDescriptor | null>(null);
   const [progressText, setProgressText] = useState('');
   const [audioTested, setAudioTested] = useState(false);
@@ -229,7 +234,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
       </div>
       <div><span className={styles.legend}>Chọn nguồn phát</span><div className={styles.sourceGrid}>
         <button type="button" className={`${styles.sourceCard} ${source === 'stream' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('stream'); setReady(false); setMessage(''); }}><span className={styles.sourceIcon}><Icon name="wifi" /></span><h2>Streaming từ cloud</h2><p>Video tải dần trong lúc xem. Phù hợp khi đường truyền ổn định.</p><small>Kiểm tra mạng trước khi bắt đầu</small></button>
-        <button type="button" className={`${styles.sourceCard} ${source === 'zip' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('zip'); setReady(false); setMessage(''); }}><span className={styles.sourceIcon}><Icon name="archive" /></span><h2>Phát từ gói ZIP</h2><p>Tải đầy đủ tài nguyên trước và phát cục bộ trong website; vẫn cần Internet để gửi log.</p><small>Có thể dùng ngay cả khi mạng tốt</small></button>
+        <button type="button" className={`${styles.sourceCard} ${source === 'zip' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('zip'); setReady(zipPrepared); setMessage(zipPrepared ? ZIP_ALREADY_PREPARED : ''); }}><span className={styles.sourceIcon}><Icon name="archive" /></span><h2>Phát từ gói ZIP</h2><p>Tải đầy đủ tài nguyên trước và phát cục bộ trong website; vẫn cần Internet để gửi log.</p><small>Có thể dùng ngay cả khi mạng tốt</small></button>
       </div></div>
       <div className={styles.readiness}>
         <div className={styles.readinessRow}><span>Trạng thái nguồn</span><strong className={ready ? styles.statusOk : styles.statusWait}>{ready ? 'Sẵn sàng' : 'Chưa kiểm tra'}</strong></div>

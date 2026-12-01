@@ -22,6 +22,7 @@ interface PreparedPackage {
   key: string;
   packageId: string;
   urls: Map<string, string>;
+  extractedBytes: number;
   dispose?: () => Promise<void>;
 }
 
@@ -165,6 +166,16 @@ export function getPreparedVideoUrl(participantId: string, combinationId: string
 
 export function hasPreparedPackage(participantId: string, combinationId: string, version: number) {
   return preparedPackage?.key === packageKey(participantId, combinationId, version);
+}
+
+/** Readiness evidence for an already verified package, so readiness can be refreshed without a re-import. */
+export function preparedPackageEvidence(participantId: string, combinationId: string, version: number) {
+  if (!preparedPackage || preparedPackage.key !== packageKey(participantId, combinationId, version)) return null;
+  return {
+    packageId: preparedPackage.packageId,
+    videoCount: preparedPackage.urls.size,
+    extractedBytes: preparedPackage.extractedBytes,
+  };
 }
 
 async function opfsPackageDirectory() {
@@ -319,6 +330,7 @@ export async function prepareZipPackage(
       key: packageKey(descriptor.participantId, expected.combinationId, expected.contentVersion),
       packageId: expected.packageId,
       urls,
+      extractedBytes,
       dispose: opfs?.dispose,
     };
     opfs = null;
