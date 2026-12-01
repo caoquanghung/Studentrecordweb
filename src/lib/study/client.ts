@@ -52,7 +52,8 @@ export const studyClient = {
   heartbeat: (attemptId: string, controlVersion: number) => request<unknown>(`/api/study/attempts/${attemptId}/heartbeat`, { method: 'POST', body: JSON.stringify({ controlVersion }) }),
   events: (attemptId: string, controlVersion: number, events: TelemetryEvent[]) => request<{ acceptedThrough: number }>(`/api/study/attempts/${attemptId}/events`, { method: 'POST', body: JSON.stringify({ controlVersion, events }) }),
   videoComplete: (attemptId: string, controlVersion: number) => request<StudyStatus>(`/api/study/attempts/${attemptId}/video-complete`, { method: 'POST', body: JSON.stringify({ controlVersion }) }),
-  invalidate: (attemptId: string, controlVersion: number, reason: string) => request<StudyStatus>(`/api/study/attempts/${attemptId}/invalidate`, { method: 'POST', body: JSON.stringify({ controlVersion, reason }) }),
+  // keepalive lets the request finish even when it is sent while the page is unloading.
+  invalidate: (attemptId: string, controlVersion: number, reason: string) => request<StudyStatus>(`/api/study/attempts/${attemptId}/invalidate`, { method: 'POST', keepalive: true, body: JSON.stringify({ controlVersion, reason }) }),
   postStudy: (attemptId: string, controlVersion: number, answers: Record<string, unknown>, submitted: boolean, timing: Record<string, unknown> = {}) => request<StudyStatus>('/api/study/post-study', { method: 'PUT', body: JSON.stringify({ attemptId, controlVersion, answers, submitted, timing }) }),
   complete: (attemptId: string, controlVersion: number, acknowledgedSequence: number) => request<StudyStatus>(`/api/study/attempts/${attemptId}/complete`, { method: 'POST', body: JSON.stringify({ controlVersion, acknowledgedSequence, idempotencyKey: crypto.randomUUID() }) }),
 };

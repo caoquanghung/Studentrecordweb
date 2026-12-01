@@ -115,6 +115,7 @@ export interface StudyStatus {
   serverTime: string;
   policy?: {
     heartbeatIntervalSeconds: number;
+    connectionTimeoutSeconds: number;
     telemetryFlushSeconds: number;
     playbackSampleSeconds: number;
     maxBufferingSeconds: number;

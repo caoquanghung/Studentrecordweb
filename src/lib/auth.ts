@@ -77,6 +77,33 @@ export async function getAuthContext(request: Request): Promise<AuthContext> {
   return configuredIdentity();
 }
 
+/** Identity for high-frequency attempt calls; see `getSessionContext`. */
+export interface SessionContext {
+  userId: string;
+  /** Empty outside demo mode: the hot path never loads the Clerk user. */
+  email: string;
+  demo: boolean;
+}
+
+/**
+ * Lightweight identity for heartbeat and telemetry, which every active
+ * participant calls every few seconds. It reads only the signed Clerk session:
+ * no Clerk Backend API call and no database writes, so it cannot hit Clerk rate
+ * limits. Invitation and verified-email checks already ran when the attempt was
+ * started; the attempt queries enforce ownership through `participants.user_id`.
+ */
+export async function getSessionContext(request: Request): Promise<SessionContext> {
+  const config = getStudyConfig();
+  if (config.demoMode && (!isClerkConfigured() || !isDbConfigured)) {
+    const demo = demoIdentity(request);
+    return { userId: demo.userId, email: demo.email, demo: true };
+  }
+  if (!isClerkConfigured()) throw new StudyError(503, 'AUTH_NOT_CONFIGURED', 'Authentication is not configured.');
+  const session = await auth();
+  if (!session.userId) throw new StudyError(401, 'UNAUTHENTICATED', 'Sign in to continue.');
+  return { userId: session.userId, email: '', demo: false };
+}
+
 export async function requirePermission(request: Request, permission: AppPermission) {
   const context = await getAuthContext(request);
   if (!hasPermission(context.role, permission)) {

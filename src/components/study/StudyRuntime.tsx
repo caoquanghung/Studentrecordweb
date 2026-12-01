@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Icon } from '@/components/ui/Icon';
-import { studyClient } from '@/lib/study/client';
+import { StudyApiError, studyClient } from '@/lib/study/client';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
 import { enqueueTelemetry, flushTelemetry, purgeTelemetryQueue } from '@/lib/study/telemetry-client';
 import {
@@ -32,6 +32,8 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const startedAtRef = useRef(0);
   const lastCheckpointRef = useRef(-1);
   const bufferingTimerRef = useRef<number | null>(null);
+  /** Monotonic time of the last heartbeat the server accepted (or of attempt start). */
+  const lastHeartbeatOkRef = useRef(0);
   const phaseRef = useRef<RuntimePhase>('loading');
   const [startStage, setStartStage] = useState('');
   const [status, setStatus] = useState<StudyStatus | null>(null);
@@ -63,9 +65,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     videoRef.current?.pause();
     transition('invalid');
     try {
-      await purgeTelemetryQueue(authority.attemptId);
-      const next = await studyClient.invalidate(authority.attemptId, authority.controlVersion, reason);
-      setStatus(next);
+      // Send the server request synchronously, before any await: during page unload this
+      // handler may get no further turn, and keepalive lets the request outlive the page.
+      const serverInvalidation = studyClient.invalidate(authority.attemptId, authority.controlVersion, reason);
+      await purgeTelemetryQueue(authority.attemptId).catch(() => undefined);
+      setStatus(await serverInvalidation);
     } catch {
       // The short server lease is the fallback when this best-effort request cannot arrive.
     } finally {
@@ -141,31 +145,27 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       if (armedRef.current && !document.fullscreenElement) void invalidate('fullscreen-exited');
     };
     const offline = () => { if (armedRef.current) void invalidate('connection-lost'); };
+    // beforeunload only warns. Invalidating here would revoke the attempt even when the
+    // participant answers "Stay"; the actual departure is handled by pagehide.
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!armedRef.current) return;
-      const authority = authorityRef.current;
-      if (!authority) return;
-      navigator.sendBeacon(
-        `/api/study/attempts/${authority.attemptId}/invalidate`,
-        new Blob([JSON.stringify({
-          controlVersion: authority.controlVersion,
-          reason: 'page-unloaded',
-        })], { type: 'application/json' }),
-      );
       event.preventDefault();
       event.returnValue = '';
     };
+    const pageHide = () => { if (armedRef.current) void invalidate('page-unloaded'); };
     document.addEventListener('visibilitychange', hidden);
     document.addEventListener('fullscreenchange', fullscreen);
     window.addEventListener('blur', blur);
     window.addEventListener('offline', offline);
     window.addEventListener('beforeunload', beforeUnload);
+    window.addEventListener('pagehide', pageHide);
     return () => {
       document.removeEventListener('visibilitychange', hidden);
       document.removeEventListener('fullscreenchange', fullscreen);
       window.removeEventListener('blur', blur);
       window.removeEventListener('offline', offline);
       window.removeEventListener('beforeunload', beforeUnload);
+      window.removeEventListener('pagehide', pageHide);
       clearBufferingTimer();
     };
   }, [clearBufferingTimer, invalidate]);
@@ -174,10 +174,21 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     const authority = authorityRef.current;
     if (!authority || !['watching', 'post-study'].includes(phase)) return;
     const heartbeatSeconds = status?.policy?.heartbeatIntervalSeconds ?? 5;
+    const leaseMs = (status?.policy?.connectionTimeoutSeconds ?? 20) * 1000;
     const flushSeconds = status?.policy?.telemetryFlushSeconds ?? 5;
+    // A single failed heartbeat is not proof of interruption (spec §8.2): retry transport and
+    // server errors, and invalidate only when the server rejects the attempt or no heartbeat
+    // has succeeded for a full lease, after which the server lease has expired as well.
     const heartbeat = window.setInterval(() => {
+      if (performance.now() - lastHeartbeatOkRef.current > leaseMs) {
+        void invalidate('connection-lost');
+        return;
+      }
       void studyClient.heartbeat(authority.attemptId, authority.controlVersion)
-        .catch(() => void invalidate('connection-lost'));
+        .then(() => { lastHeartbeatOkRef.current = performance.now(); })
+        .catch((cause) => {
+          if (cause instanceof StudyApiError && cause.status === 409) void invalidate('heartbeat-rejected');
+        });
     }, heartbeatSeconds * 1000);
     const flush = window.setInterval(() => {
       void flushTelemetry(authority.attemptId, authority.controlVersion)
@@ -188,7 +199,13 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       window.clearInterval(heartbeat);
       window.clearInterval(flush);
     };
-  }, [invalidate, phase, status?.policy?.heartbeatIntervalSeconds, status?.policy?.telemetryFlushSeconds]);
+  }, [
+    invalidate,
+    phase,
+    status?.policy?.heartbeatIntervalSeconds,
+    status?.policy?.connectionTimeoutSeconds,
+    status?.policy?.telemetryFlushSeconds,
+  ]);
 
   /**
    * Readiness evidence expires quickly on the server (STUDY_READINESS_TTL_SECONDS), so it is
@@ -245,6 +262,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       };
       invalidatingRef.current = false;
       startedAtRef.current = performance.now();
+      lastHeartbeatOkRef.current = performance.now();
       sequenceRef.current = 0;
       acknowledgedRef.current = 0;
       lastCheckpointRef.current = -1;

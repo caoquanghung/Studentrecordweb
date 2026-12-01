@@ -2,7 +2,7 @@ import 'server-only';
 
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
-import type { AuthContext } from '@/lib/auth';
+import type { AuthContext, SessionContext } from '@/lib/auth';
 import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
@@ -117,6 +117,14 @@ async function participantId(context: AuthContext) {
   return text(row.id);
 }
 
+/** Read-only participant lookup for the session-only hot path; never creates rows. */
+async function sessionParticipantId(context: SessionContext) {
+  const sql = getDb();
+  const rows = await sql`SELECT id FROM participants WHERE user_id = ${context.userId} LIMIT 1;`;
+  if (!rows[0]) throw new StudyError(403, 'PARTICIPANT_REQUIRED', 'An invited participant account is required.');
+  return text(rows[0].id);
+}
+
 async function reconcileParticipantState(pid: string) {
   const sql = getDb();
   const expiredAttempts = await sql`SELECT t.id, t.control_version FROM attempts t
@@ -141,6 +149,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
   const runtimeConfig = getStudyConfig();
   const policy = {
     heartbeatIntervalSeconds: runtimeConfig.heartbeatIntervalSeconds,
+    connectionTimeoutSeconds: runtimeConfig.connectionTimeoutSeconds,
     telemetryFlushSeconds: runtimeConfig.telemetryFlushSeconds,
     playbackSampleSeconds: runtimeConfig.playbackSampleSeconds,
     maxBufferingSeconds: runtimeConfig.maxBufferingSeconds,
@@ -179,6 +188,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     if (number(snapshot.telemetryFlushSeconds) > 0) policy.telemetryFlushSeconds = number(snapshot.telemetryFlushSeconds);
     if (number(snapshot.playbackSampleSeconds) > 0) policy.playbackSampleSeconds = number(snapshot.playbackSampleSeconds);
     if (number(snapshot.maxBufferingSeconds) > 0) policy.maxBufferingSeconds = number(snapshot.maxBufferingSeconds);
+    if (number(snapshot.connectionTimeoutSeconds) > 0) policy.connectionTimeoutSeconds = number(snapshot.connectionTimeoutSeconds);
   }
   const combination = assignment ? await dbCombination(assignment.combinationId, assignment.combinationVersion) : null;
   const post = assignment ? await sql`SELECT 1 FROM form_responses WHERE participant_id = ${pid}::uuid
@@ -361,9 +371,9 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
   return mapAttempt(jsonObject(result.attempt));
 }
 
-export async function heartbeat(context: AuthContext, attemptId: string, controlVersion: number) {
+export async function heartbeat(context: SessionContext, attemptId: string, controlVersion: number) {
   if (context.demo) return demo.demoHeartbeat(context.email, attemptId, controlVersion);
-  const pid = await participantId(context);
+  const pid = await sessionParticipantId(context);
   const sql = getDb();
   const rows = await sql`UPDATE attempts t SET lease_expires_at = clock_timestamp()
       + make_interval(secs => COALESCE(NULLIF(t.policy_snapshot->>'connectionTimeoutSeconds', '')::integer,
@@ -376,9 +386,9 @@ export async function heartbeat(context: AuthContext, attemptId: string, control
   return mapAttempt(rows[0]);
 }
 
-export async function appendEvents(context: AuthContext, attemptId: string, controlVersion: number, events: TelemetryEvent[]) {
+export async function appendEvents(context: SessionContext, attemptId: string, controlVersion: number, events: TelemetryEvent[]) {
   if (context.demo) return demo.demoAppendEvents(context.email, attemptId, controlVersion, events);
-  const pid = await participantId(context);
+  const pid = await sessionParticipantId(context);
   const sql = getDb();
   const rows = await sql`WITH locked AS MATERIALIZED (
       SELECT t.id, t.assignment_id FROM attempts t JOIN assignments a ON a.id = t.assignment_id

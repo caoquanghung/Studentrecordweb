@@ -145,6 +145,7 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
     serverTime: now().toISOString(),
     policy: {
       heartbeatIntervalSeconds: config.heartbeatIntervalSeconds,
+      connectionTimeoutSeconds: config.connectionTimeoutSeconds,
       telemetryFlushSeconds: config.telemetryFlushSeconds,
       playbackSampleSeconds: config.playbackSampleSeconds,
       maxBufferingSeconds: config.maxBufferingSeconds,

@@ -99,6 +99,7 @@ export function demoStatus(): StudyStatus {
     serverTime: new Date().toISOString(),
     policy: {
       heartbeatIntervalSeconds: 5,
+      connectionTimeoutSeconds: 20,
       telemetryFlushSeconds: 5,
       playbackSampleSeconds: 1,
       maxBufferingSeconds: 5,
