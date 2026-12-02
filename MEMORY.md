@@ -23,7 +23,7 @@ Resolve conflicts in this order:
 2. [document/student-web-technical-design.md](document/student-web-technical-design.md) v0.2: implementation design.
 3. [document/implementation-status.md](document/implementation-status.md): what the code actually does. Update it whenever a row's status changes.
    - [document/business-rules.md](document/business-rules.md): the enforced rules (BR-x.y), grouped by workflow stage. Update it whenever a rule changes.
-4. [note/config.md](note/config.md) and [note/vercel-deployment.md](note/vercel-deployment.md): deployment and environment state.
+4. [note/config.md](note/config.md): deployment, environment state and resource identifiers.
 
 These are **historical inputs only**:
 
@@ -52,12 +52,12 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 
 ## 4. Environment & Configuration State
 
-| Item | State (2026-12-01) |
+| Item | State (2026-12-02) |
 | --- | --- |
-| Vercel deployment | Deployed (Hobby). |
-| Neon `studentweb-db` | Schema `0001` applied and verified. `.env.local` points at the **same** database as Production. |
-| Clerk | Configured. Vercel has both Clerk keys (secret: Production; publishable: all environments), and the hosted `/sign-in` renders Clerk. `.env.local` also has keys. Preview has no Clerk secret key. `note/config.md` and `note/vercel-deployment.md` updated to match. |
-| First admin | Not recorded. Confirm with the owner before assuming it exists. |
+| Vercel deployment | Deployed (Hobby), Git-triggered from `main`. Latest: 2026-12-02, commit `336f954`. |
+| Neon `studentweb-db` | Schemas `0001` and `0002` applied and verified. `.env.local` points at the **same** database as Production. |
+| Clerk | Configured. Vercel has both Clerk keys (secret: Production; publishable: all environments), and the hosted `/sign-in` renders Clerk. `.env.local` also has keys. Preview has no Clerk secret key. `note/config.md` matches. |
+| First admin | Provisioned: one `app_users` row has role `admin` (checked 2026-12-02). |
 | Cleanup scheduler | cron-job.org job `studentweb cleanup` calls `/api/internal/study-cleanup` every minute (verified `200`). `CRON_SECRET` is Sensitive (unreadable); rotating it means updating Vercel, redeploying, and updating the job header. |
 | Test content | One Record Web combination (2 videos, 23 s), disabled, quota 0. |
 | Demo mode | Non-production only, used when Clerk or the database is unconfigured. State is in memory and lost on restart. |
@@ -68,7 +68,7 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 - [x] Admin: invitations, combinations and quota, participant list and detail, CSV/JSON export, audit log.
 - [x] Deployment, database migration, and test-content import script.
 - [x] Unit tests (9 files, 36 tests, passing 2026-12-01) and 2 demo-mode E2E tests (last recorded run).
-- [x] Assignment selector interface and the owner's `least-assigned-v1` algorithm (code; not yet deployed).
+- [x] Assignment selector interface and the owner's `least-assigned-v1` algorithm (deployed 2026-12-02).
 - [ ] Post-study draft autosave and reuse after a retry.
 - [ ] ZIP extraction in a worker; prepared package that survives reload; OPFS cleanup.
 - [ ] Consent Decline action; assent and guardian flow (awaiting owner R-05).
@@ -94,15 +94,15 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Testing unload in demo E2E:** demo identity comes from the `x-studentweb-demo-email` header that Playwright injects; `keepalive` requests sent while a page unloads do not carry it (and Playwright does not report them). Test unload invalidation with the default `student.demo@example.com` identity.
 - **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `chunk-digest.js` and its parity unit test).
 - **Demo fixture durations:** the demo videos (MDN `flower.mp4`) are 5.055 s long, so fixtures declare 5 s. With the viewing coverage check, declared durations must match the media or completion fails.
-- **Invitation links verified (2026-12-02):** manual end-to-end test with real Clerk on the Neon branch `test-invitation-links` (expires 2026-12-09) passed. Production database migrated to 0002 on 2026-12-02, before `main` with this feature was pushed and deployed.
-- **Invitation links need migration 0002:** the code from `feat/invitation-links` queries `invitations.source` and `invitation_links`. Apply `0002_invitation_links.sql` to the target database before deploying it. Clerk sign-up must be public, or link users cannot create accounts.
+- **Invitation links verified (2026-12-02):** manual end-to-end test with real Clerk on the Neon branch `test-invitation-links` (expires 2026-12-09) passed. Production was migrated to 0002 and deployed on 2026-12-02.
+- **Any database the app runs against needs migration 0002:** the code queries `invitations.source` and `invitation_links` (production already has it; a new Neon branch inherits it from `main`). Clerk sign-up must be public, or link users cannot create accounts.
 - **Demo status for uninvited users** returns `invited: false` (like production) instead of throwing; the join and not-invited screens depend on it.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps
 
-1. Provision the first admin if it does not exist yet. Then test an invitation end to end on the hosted site.
+1. Test an email invitation and an invitation link end to end on the hosted site.
 2. Create an isolated test database and run `npm run test:db`.
-3. Deploy the assignment selector, then test an assignment end to end with a real enabled combination.
+3. Enable a combination with real content and test an assignment and a full playback end to end.
 4. Implement post-study draft autosave and prefill (spec §8.4, A-16).
 5. Obtain owner decisions on R-01…R-11 (consent and assent, form wording, lecture topics, thresholds, retention) before collecting real data.

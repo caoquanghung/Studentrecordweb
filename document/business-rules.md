@@ -1,6 +1,6 @@
 # Student Web — Business Rules (as implemented)
 
-As of: 2026-12-02, branch `feat/invitation-links` (spec v1.3).
+As of: 2026-12-02, `main` at commit `336f954` (spec v1.3), deployed to production.
 
 This file lists the rules the code enforces today, grouped by workflow stage. It describes **current behavior**, not the target. The product source of truth is the [specification v1.2](student-web-specification.md). Where the code deviates from it or a rule is still missing, see [implementation-status.md](implementation-status.md).
 

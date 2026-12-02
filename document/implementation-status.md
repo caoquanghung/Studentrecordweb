@@ -1,7 +1,7 @@
 # Student Web — Implementation Status
 
 Audit date: 2026-12-01  
-Code baseline: commit `adcd125` (2026-11-10, branch `main`)  
+Code baseline: commit `336f954` (2026-12-02, branch `main`, deployed). First audited at `adcd125` on 2026-12-01 and updated with every change since.  
 Compared against: [specification v1.3](student-web-specification.md), [technical design v0.2](student-web-technical-design.md), [README](../README.md), [configuration notes](../note/config.md).
 
 ## 1. Purpose
@@ -84,7 +84,7 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | --- | --- | --- | --- |
 | Clerk sign-in with a verified primary email | Spec §5.1, C-01 | Done | [auth.ts](../src/lib/auth.ts). |
 | Invitation membership enforced server-side | Spec §5.1, A-01 | Done | `bootstrap` returns `INVITATION_REQUIRED` for uninvited students. |
-| Shareable invitation links | Spec §5.1, §11.1, C-01 (rev. 2026-12-02) | Done | Admins create, list and revoke links in the Invitations page ([AdminView.tsx](../src/components/admin/AdminView.tsx), `/api/admin/invitation-links`). Participants open `/join/<token>`, sign in, and `POST /api/study/join` calls `redeem_invitation_link` (migration [0002](../database/migrations/0002_invitation_links.sql)), then `bootstrap` creates the pID. Token hash only; optional expiry and use limit; revocation. Participants and exports record `invitation_source`. **Requires migration 0002 on the target database before deploying this code**, and public Clerk sign-up (not Restricted mode). Manually verified on 2026-12-02 with real Clerk (Google sign-in) against an isolated Neon branch with migration 0002: create, join, use count, revoke, use limit and the uninvited screen behaved as specified. The use-limit race test exists in `database-races.test.mjs` but has not been run against an isolated database. |
+| Shareable invitation links | Spec §5.1, §11.1, C-01 (rev. 2026-12-02) | Done | Admins create, list and revoke links in the Invitations page ([AdminView.tsx](../src/components/admin/AdminView.tsx), `/api/admin/invitation-links`). Participants open `/join/<token>`, sign in, and `POST /api/study/join` calls `redeem_invitation_link` (migration [0002](../database/migrations/0002_invitation_links.sql)), then `bootstrap` creates the pID. Token hash only; optional expiry and use limit; revocation. Participants and exports record `invitation_source`. **Requires migration 0002 on the target database before deploying this code** (applied to production 2026-12-02), and public Clerk sign-up (not Restricted mode). Manually verified on 2026-12-02 with real Clerk (Google sign-in) against an isolated Neon branch with migration 0002: create, join, use count, revoke, use limit and the uninvited screen behaved as specified. The use-limit race test exists in `database-races.test.mjs` but has not been run against an isolated database. |
 | Search-engine exclusion | Spec §5.1 | Done | `robots.txt` (`src/app/robots.ts`, public in the proxy), `X-Robots-Tag` on every response and `Referrer-Policy: no-referrer` on `/join/*` (`next.config.ts`), `noindex` metadata in the root layout. |
 | Admin role only from trusted claim or DB row | Spec §5.1 | Done | [roles.ts](../src/lib/auth/roles.ts) and `app_users.role`; client values never grant admin. |
 | Invitation delivery adapter (`InvitationEmailProvider`) | TD §5.1 | Partial | Delivery calls the Clerk invitations API directly (`adminCreateInvitation`, [repository.ts:575](../src/lib/study/repository.ts#L575)). There is no provider abstraction. |
@@ -220,4 +220,4 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 - **Technical design §14:** mark the batch, ZIP, and poll settings as code constants or not implemented.
 - **Specification R-02:** record that the code currently retains and exports reason codes, pending approval.
 
-The Clerk status in `note/config.md` and `note/vercel-deployment.md` was corrected on 2026-12-01.
+The Clerk status in `note/config.md` was corrected on 2026-12-01. `note/vercel-deployment.md` was removed on 2026-12-02; `note/config.md` now holds its resource identifiers.

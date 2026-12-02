@@ -1,8 +1,8 @@
 # Student Web Configuration Guide
 
-Updated: 2026-12-01 (Asia/Ho_Chi_Minh). Clerk status re-verified on this date; other rows unchanged since 2026-11-10.
+Updated: 2026-12-02 (Asia/Ho_Chi_Minh), after deploying `main` at commit `336f954`.
 
-This guide describes the existing deployment and the configuration still needed. The status below reflects the setup verified on this date. Detailed resource and deployment identifiers are recorded in [vercel-deployment.md](vercel-deployment.md).
+This guide describes the existing deployment and the configuration still needed. The status below reflects the setup verified on this date. Resource identifiers are listed in [Section 1.1](#11-resources). (It replaces the former `note/vercel-deployment.md`.)
 
 ## 1. Current status
 
@@ -12,18 +12,30 @@ This guide describes the existing deployment and the configuration still needed.
 | Vercel project | Done | `studentweb`, team `coannoacs-projects`, Hobby plan |
 | Git connection | Done | <https://github.com/caoquanghung/Studentrecordweb>; repository root `./` |
 | Build settings | Done | Next.js, Node `24.x`, `npm ci`, `npm run build`, default output directory |
-| Initial deployment | Done | Production build and TypeScript compilation passed |
+| Deployment | Done | Git-triggered from `main` on push. Latest: 2026-12-02, commit `336f954` (assignment selector, study runtime fixes, invitation links, search-engine exclusion) |
 | Neon | Done | Separate Free resource `studentweb-db`, connected to Production and Development |
-| Database schema | Done | `0001_initial_study` applied; schema and lifecycle indexes verified |
+| Database schema | Done | `0001_initial_study` and `0002_invitation_links` (2026-12-02) applied and verified |
 | Application URL variable | Done | `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` in Production |
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
-| First administrator | Not recorded | Confirm with the owner whether one exists; otherwise provision it as described in Section 2.3 |
+| First administrator | Done | One `app_users` row has role `admin` (checked 2026-12-02). Add more admins as described in Section 2.3 |
 | Scheduled cleanup | Done | cron-job.org job `studentweb cleanup` calls the endpoint every minute; first runs returned `200` (2026-12-01). See Section 7. |
-| Assignment algorithm | Done in code (2026-12-01) | `least-assigned-v1`; not yet deployed. See Section 5 |
+| Assignment algorithm | Done | `least-assigned-v1`, deployed 2026-12-02. No combination is enabled yet, so assignment returns `NO_CAPACITY`. See Section 5 |
+| Invitation links | Done | Deployed 2026-12-02. Needs Google sign-in and public sign-up in Clerk (Section 2.2) |
 | Real study content/forms | Pending before data collection | Approve final media, consent and questionnaire versions |
 
-On 2026-11-10, external checks returned HTTP `503` with `AUTH_NOT_CONFIGURED` because the Clerk keys were missing. Clerk is now configured on the hosted deployment. The next access step is the first administrator. The deployed build predates the assignment selector and still returns `ALGORITHM_NOT_CONFIGURED` until the selector change is deployed.
+The next steps toward real data collection are an enabled combination with processed study media and approved forms (Section 4 and the last checklist items).
+
+### 1.1 Resources
+
+| Resource | Identifier |
+| --- | --- |
+| Vercel dashboard | <https://vercel.com/coannoacs-projects/studentweb>; the local directory is linked through the ignored `.vercel/project.json` |
+| Neon database | `studentweb-db`, Free plan through the Vercel Marketplace, resource ID `store_vS2TFDptWQHUHWgy`: <https://vercel.com/coannoacs-projects/~/stores/integration/store_vS2TFDptWQHUHWgy>. The integration manages `DATABASE_URL` and related variables for Production and Development; its Neon Auth variables are unused (the app uses Clerk). |
+| Local connection files | `.env.local` (synchronized from Vercel Development, same database as Production) and `.env.neon.local` (provisioning snapshot); both git-ignored |
+| Deploy inputs | `.vercelignore` excludes `.env*`, `note/`, `document/`, `tests/`, test output and build caches from deployments |
+
+No database or Clerk credentials were copied from Record Web, and the Record Web project was not changed.
 
 ## 2. Clerk configuration
 
@@ -248,7 +260,7 @@ CLI deployment can upload the current worktree. Git-triggered deployments use th
 
 After changing Vercel environment variables, redeploy. Confirm the deployment is Ready, open the fixed website URL, verify Clerk sign-in, provision the admin and test an invitation. Full assignment/playback/post-study testing remains pending the deferred assignment integration.
 
-The current database schema is already applied. For a future schema change, verify the target, add a new ordered migration and use:
+Migrations `0001` and `0002` are applied to production. For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
 
 ```bash
 npm run db:status
@@ -270,12 +282,13 @@ Then run `npm run test:db`.
 ## 10. Remaining work checklist
 
 - [x] Select the Clerk application/instance and add matching keys for hosted testing.
-- [ ] Complete a real sign-in at the Vercel URL. The hosted `/sign-in` page renders Clerk, but no completed sign-in has been recorded.
-- [ ] Provision the first Student Web administrator.
+- [x] Complete a real sign-in (two accounts exist in `app_users`).
+- [x] Provision the first Student Web administrator.
 - [ ] Verify invitation delivery and invited-email authorization.
 - [x] Configure and verify the external cleanup scheduler (cron-job.org, every minute).
-- [ ] Supply a selector/test assignment integration when the owner resumes that deferred work.
+- [x] Supply the assignment selector (`least-assigned-v1`, deployed 2026-12-02).
+- [x] Invitation links, verified with real Clerk on a Neon branch and deployed 2026-12-02.
 - [ ] Run authenticated cloud playback and ZIP playback through completion/invalidation.
 - [ ] Approve final study forms/media and calibrate thresholds before data collection.
 
-For now, no additional Vercel project, Neon database or video upload is required to complete the existing hosted-test configuration.
+For an enabled test run, first add an isolated database to Preview or test locally against a Neon branch; never run race tests against production.
