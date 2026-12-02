@@ -22,6 +22,7 @@ Resolve conflicts in this order:
 1. [document/student-web-specification.md](document/student-web-specification.md) v1.2: product and protocol source of truth. Owner decisions C-01…C-19 are **confirmed**; everything labelled **Proposed** still needs review.
 2. [document/student-web-technical-design.md](document/student-web-technical-design.md) v0.2: implementation design.
 3. [document/implementation-status.md](document/implementation-status.md): what the code actually does. Update it whenever a row's status changes.
+   - [document/business-rules.md](document/business-rules.md): the enforced rules (BR-x.y), grouped by workflow stage. Update it whenever a rule changes.
 4. [note/config.md](note/config.md) and [note/vercel-deployment.md](note/vercel-deployment.md): deployment and environment state.
 
 These are **historical inputs only**:

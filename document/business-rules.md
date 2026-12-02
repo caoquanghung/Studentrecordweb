@@ -1,0 +1,207 @@
+# Student Web — Business Rules (as implemented)
+
+As of: 2026-12-02, branch `docs/study-review-followup`.
+
+This file lists the rules the code enforces today, grouped by workflow stage. It describes **current behavior**, not the target. The product source of truth is the [specification v1.2](student-web-specification.md). Where the code deviates from it or a rule is still missing, see [implementation-status.md](implementation-status.md).
+
+Each rule gives its basis:
+
+| Basis | Meaning |
+| --- | --- |
+| **C-xx** | Confirmed owner decision in spec §2. |
+| **Owner 2026-12-01** | Owner decision recorded after spec v1.2. |
+| **Proposed** | Spec text marked *Proposed*, implemented but still subject to owner review. |
+| **Default** | Engineering default chosen in code; not in the spec. Values are configurable unless noted. |
+
+"Server" means the rule is enforced in server code or PostgreSQL. "Client" means the browser enforces it; the server cannot verify it independently.
+
+---
+
+## 1. Roles and access
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-1.1 | There are two roles: `student` and `admin`. A student may only participate. An admin may manage invitations and combinations and read and export study data. | C-01, C-18 | Server: [roles.ts](../src/lib/auth/roles.ts) |
+| BR-1.2 | A user is an admin only through a signed Clerk session claim `appRole: "admin"` or the database row `app_users.role = 'admin'`. Client-supplied values never grant admin. There is no admin self-signup. | Spec §5.1 | Server: [auth.ts](../src/lib/auth.ts) |
+| BR-1.3 | Every account must have a **verified primary email** in Clerk. Otherwise requests fail with `VERIFIED_EMAIL_REQUIRED`. | C-01 | Server |
+| BR-1.4 | Every page except `/sign-in`, `/privacy` and the cleanup endpoint requires a signed-in session. | Default | Server: [proxy.ts](../src/proxy.ts) |
+| BR-1.5 | An admin opening `/` is redirected to `/admin`. `/?preview=participant` shows the participant flow. An admin without an invitation has no participant record, so the admin cannot hold an assignment. | Default | Server/Client |
+| BR-1.6 | Mutating requests must come from the same origin; other origins get `CROSS_ORIGIN_REQUEST`. | Default | Server: [http.ts](../src/lib/study/http.ts) |
+| BR-1.7 | Heartbeat and telemetry requests authenticate from the signed session only, with no Clerk API call and no database writes. Ownership is still enforced through `participants.user_id`. | Default | Server: `getSessionContext` |
+
+## 2. Invitations
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-2.1 | Only invited email addresses may participate. Emails are compared trimmed and lowercased. | C-01 | Server |
+| BR-2.2 | Signing in with an invited email accepts the invitation and creates the participant record (pID). An invitation does not reserve a combination. | Spec §4 | Server: `bootstrap` |
+| BR-2.3 | Only invitations in status `pending` or `accepted` admit a participant. An invitation in `send_failed` currently blocks participation even though the email is authorized (known defect). | — | Server |
+| BR-2.4 | Inviting an email that already has a successfully sent invitation does nothing; there is no resend. Re-inviting a `revoked` or `send_failed` email resets it to `pending` and retries delivery. | Default | Server |
+| BR-2.5 | Delivery uses the Clerk invitations API and redirects to `NEXT_PUBLIC_APP_URL/sign-in`. A delivery failure marks the invitation `send_failed`. Both outcomes are written to the admin audit log. | Default | Server |
+
+## 3. Consent
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-3.1 | Consent requires all four confirmations and a typed name of 2 to 160 characters. | Spec A.2 | Server: consent route |
+| BR-3.2 | Consent is stored against the current `study_config.consent_version`. Raising that version requires every participant to consent again. The version sent by the client is ignored. | Spec §5.2 | Server |
+| BR-3.3 | Pre-study, assignment and Start all require accepted consent for the current version. | Spec §4 | Server |
+| BR-3.4 | There is no Decline action, no assent workflow and no guardian-permission workflow yet. | R-05 pending | — |
+
+## 4. Pre-study questionnaire
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-4.1 | Pre-study can be saved only after consent. It is stored against `study_config.pre_study_version`. | C-07 | Server |
+| BR-4.2 | Field rules:<br>• age: integer 6–120<br>• gender: optional, one of the listed options<br>• education: required option<br>• major: ≤ 120 characters<br>• familiarity: 1–5<br>• priorStudy: one option<br>• videoFrequency: one option<br>• languageComfort: 1–5<br>• supportNeeds: ≤ 500 characters | Spec App. B (draft; deviations listed in status §5.3) | Server: [validation.ts](../src/lib/study/validation.ts) |
+| BR-4.3 | Pre-study answers survive reservation expiry. A participant whose reservation lapses gets a new assignment without repeating pre-study. | C-07 | Server |
+| BR-4.4 | Resubmitting pre-study overwrites the earlier answers, even while an assignment is held. The spec's proposed lock is not implemented. | — | Server |
+| BR-4.5 | Assignment requires a submitted pre-study for the current version (`PRE_STUDY_REQUIRED`). | Spec §4 | Server |
+
+## 5. Assignment and reservation
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-5.1 | A participant has at most one current assignment and at most one active attempt. | C-04 | Server: unique indexes |
+| BR-5.2 | A combination is **eligible** when it is enabled, its current content version has at least one video, and it has a free slot. | Spec §6.3, §7.1 | Server |
+| BR-5.3 | Quota formula:<br>• `held` = unexpired `reserved` or `retry_required` assignments + `active` assignments whose reservation is unexpired or whose attempt still holds a valid lease<br>• free slot ⇔ `completed + held < target_quota`<br>• expired reservations stop counting immediately by server time, even before cleanup runs | Spec §6.3 | Server: SQL |
+| BR-5.4 | Selection uses **least-assigned-v1**: the eligible combination with the fewest `completed + held` wins. Ties go to fewer completed, then the lowest combination ID. | Owner 2026-12-01 | Server: [assignment-selector.ts](../src/lib/study/assignment-selector.ts) |
+| BR-5.5 | Quota is rechecked atomically when the reservation is committed (`reserve_study_assignment`, with row locks). Two participants racing for the last slot cannot both get it. Balancing is best effort; quota is exact. | Spec §6.3 | Server: SQL |
+| BR-5.6 | If the chosen combination fills or changes before the commit, selection reruns on fresh data, up to 10 rounds, and then returns `NO_CAPACITY`. | Spec §6.3 | Server |
+| BR-5.7 | A repeated request returns the existing assignment instead of consuming another slot. A completed participant always gets back their completed assignment. | Spec §6.3 | Server: SQL |
+| BR-5.8 | A reservation is a deadline to **start**: `STUDY_RESERVATION_DURATION_SECONDS` (1800 s = 30 min). The deadline is stored on the assignment. Refreshing, preparing or retrying never extends it. | C-06 | Server |
+| BR-5.9 | A reservation that expires without a start is released. Coming back later runs selection again, which may pick a different combination. | C-06, C-07 | Server |
+| BR-5.10 | Each assignment stores `selector_version` and the selection result in `selector_metadata`. Questionnaire answers are never stored there. | Spec §6.4 | Server |
+| BR-5.11 | In production, `STUDY_ASSIGNMENT_MODE` must be `configured`. The first-eligible development stub cannot be used there. | Spec §6.4 | Server: [config.ts](../src/lib/study/config.ts) |
+
+## 6. Preparation and readiness
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-6.1 | Before Start, the participant chooses a source: **cloud streaming** or a **local package** (ZIP). Both are always offered, even on a good connection. A failed streaming check never blocks the local package. | C-15, C-16 | Client/Server |
+| BR-6.2 | Streaming readiness passes only when all of these hold:<br>• the browser can play every video's `mimeType` (exact codecs if the MIME type includes them)<br>• ≥ 64 KiB of the first video is downloaded<br>• measured throughput ≥ max(`STUDY_MIN_STREAM_MBPS` (2), highest video bitrate × `STUDY_STREAM_BITRATE_MARGIN` (1.5))<br>• every later video answers a range request | Spec §7.2; thresholds Proposed/Default | Client measures; server rechecks the evidence |
+| BR-6.3 | Local package readiness passes when the package ID and video count match the assignment. On the client, every file has also passed safe-path, size, `sha256-chunks-v1` digest and decode/duration checks; duration may differ by at most max(2 s, 2 %). | Spec §7.3 | Client verifies; server checks the evidence |
+| BR-6.4 | A local package is either imported from a ZIP or prepared directly (videos streamed into browser storage). Direct preparation requires Chrome or Edge. Other browsers can only use the 256 MiB in-memory fallback. | Default | Client |
+| BR-6.5 | A verified local package survives page reloads and invalid attempts in the same browser. It is deleted after completion. | Default | Client |
+| BR-6.6 | Readiness evidence expires after `STUDY_READINESS_TTL_SECONDS` (120 s). It is renewed automatically when the participant presses Start. | Default | Server + client |
+| BR-6.7 | An audio test and an explicit confirmation are required before moving on to the study screen. | Proposed (§7.4) | Client |
+| BR-6.8 | Downloading a ZIP or preparing a package does not extend the reservation (BR-5.8). | C-06 | Server |
+
+## 7. Starting an attempt
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-7.1 | Start requires all of these:<br>• an unexpired reservation (or a `retry_required` assignment still before its deadline)<br>• current consent<br>• submitted pre-study<br>• passed, unexpired readiness for the chosen source and content version | Spec §8, C-06 | Server: `start_study_attempt` |
+| BR-7.2 | The browser window must be at least 800 × 550 and support fullscreen. Start enters fullscreen before contacting the server. | Default / Proposed (§8.1) | Client |
+| BR-7.3 | Each start creates a new attempt with an increasing attempt number. Its control version blocks stale tabs. The connection lease is `STUDY_CONNECTION_TIMEOUT_SECONDS` (20 s). | Spec §8 | Server |
+| BR-7.4 | The **strict period** runs from Start until post-study is successfully submitted. | C-08 | Client + server |
+| BR-7.5 | A valid run that started before the deadline may finish after it. | Proposed (§6.2) | Server |
+
+## 8. Strict period: playback and invalidation
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-8.1 | Videos play automatically in the assigned order at 1×. The participant has no pause, seek, skip, speed, picture-in-picture or download controls. | C-13 | Client |
+| BR-8.2 | The attempt is invalidated by any of these events (reason code in brackets):<br>• hidden page [`page-hidden`]<br>• window blur [`window-blurred`]<br>• fullscreen exit [`fullscreen-exited`]<br>• leaving the page [`page-unloaded`]<br>• reload [`page-reloaded`]<br>• unexpected pause [`unexpected-pause`]<br>• seeking [`seeking-detected`]<br>• rate change [`rate-changed`]<br>• media error [`media-error`]<br>• browser offline [`connection-lost`] | C-09, C-10, C-13 | Client |
+| BR-8.3 | A stall in the middle of playback longer than `STUDY_MAX_BUFFERING_SECONDS` (5 s) invalidates [`buffering-timeout`]. Waiting for a video's first frames longer than `STUDY_MAX_STARTUP_SECONDS` (15 s) invalidates [`startup-timeout`]. | Proposed (§7.4) / Default | Client |
+| BR-8.4 | Heartbeats run every `STUDY_HEARTBEAT_INTERVAL_SECONDS` (5 s) and renew the server lease. A failed heartbeat is retried. The client invalidates only when:<br>• the server rejects the attempt [`heartbeat-rejected`], or<br>• no heartbeat has succeeded for a full lease [`connection-lost`] | Spec §8.2 | Client + server |
+| BR-8.5 | If the server stops hearing from a client, the attempt becomes invalid when its lease expires [`connection_timeout`]. This is applied on the participant's next request or by the cleanup job. | Spec §8.2 | Server |
+| BR-8.6 | The "Leave site?" warning by itself does not invalidate. Actually leaving does, and the request is sent so that it outlives the page. | Default | Client |
+| BR-8.7 | Partial viewing never resumes. Every retry starts from the first video with a new attempt and empty viewing telemetry. | C-10 | Client + server |
+
+## 9. Consequences of invalidation
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-9.1 | The attempt's viewing telemetry is deleted at once, on the server and from the local queue. | C-11, Spec §8.3 | Server: `invalidate_study_attempt` |
+| BR-9.2 | The participant, invitation, consent, pre-study and any saved post-study answers are preserved. | C-11 | Server |
+| BR-9.3 | Late events for an invalid attempt are rejected and can never recreate deleted telemetry. | Spec §8.3 | Server |
+| BR-9.4 | Before the reservation deadline, the assignment becomes `retry_required`: same combination, same deadline. After the deadline it is released, and the participant must be reassigned. | C-12, Spec §6.2 | Server |
+| BR-9.5 | The attempt row keeps its status, timestamp and a coarse reason code. Admins can see the code and it is exported. Whether to keep it at all is still under review. | Proposed; R-02 pending | Server |
+
+## 10. Telemetry
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-10.1 | Accepted event types: `attempt_started`, `playing`, `playback_checkpoint`, `buffering_started`, `buffering_ended`, `video_ended`, `post_study_submitted`. | Spec §9.2 (narrower) | Server: validation |
+| BR-10.2 | Every event has a unique ID and a per-attempt sequence. Reusing an ID or sequence with different content is rejected (`EVENT_CONFLICT`). An identical retry is a no-op. | Spec §9.2 | Server |
+| BR-10.3 | Batches hold at most 100 events and 256 KiB. Events are accepted only while the attempt is active, its lease is valid and the control version matches. | Default | Server |
+| BR-10.4 | The server acknowledges a contiguous watermark (`acceptedThrough`). The client keeps unacknowledged events in IndexedDB and retries them. | Spec §9.2 | Client + server |
+| BR-10.5 | A `playback_checkpoint` (`videoId`, `mediaTime` ≥ 0) is recorded every `STUDY_PLAYBACK_SAMPLE_SECONDS` (1 s) of media time. These checkpoints are the viewing-coverage evidence (BR-11.2). | Default | Client; server validates the shape |
+| BR-10.6 | No keystrokes, screen, camera, microphone or Clerk tokens are collected. The device summary (viewport, screen, language, user agent, time zone) travels in `attempt_started`. | Spec §9.2 | Client |
+
+## 11. Opening post-study (verified viewing)
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-11.1 | Post-study opens only when the server has a `video_ended` for every assigned video, in increasing order and with no unexpected video. | C-14 | Server: SQL in `appendEvents` |
+| BR-11.2 | **Viewing coverage.** For every video, the checkpoints must:<br>• start within `STUDY_MAX_COVERAGE_GAP_SECONDS` (5 s) of 0<br>• never move back by more than 0.25 s<br>• never jump forward by more than the gap<br>• end within max(gap, 2 % of the declared duration) of that duration<br>Otherwise the result is `VIEWING_COVERAGE_INCOMPLETE` and the attempt is invalidated [`coverage-incomplete`]. | Spec §7.4, §10.3 | Server: [viewing-coverage.ts](../src/lib/study/viewing-coverage.ts) |
+| BR-11.3 | Before leaving playback, the client sends the whole telemetry queue, retrying transient failures for about 15 s. If it still fails, the attempt is invalidated [`telemetry-sync-failed`]. | Default | Client |
+| BR-11.4 | Declared video durations must match the real media. Otherwise coverage, and therefore completion, fails. | Consequence of BR-11.2 | Data |
+
+## 12. Post-study questionnaire
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-12.1 | Post-study can be saved only while the attempt is in `post_study` with a valid lease and a matching control version (`POST_STUDY_LOCKED` otherwise). | C-14 | Server |
+| BR-12.2 | Field rules:<br>• seven 1–7 scales<br>• pace: 5 options<br>• technicalProblem: 3 options<br>• distraction: 3 options<br>• two free-text answers ≤ 1000 characters | Spec App. C (draft; POST-09/10 explanations missing) | Server: validation |
+| BR-12.3 | Each participant has one post-study record per form version and assignment. Saving again overwrites it and links it to the latest attempt. | Default | Server |
+| BR-12.4 | The strict rules stay in force while answering (BR-8.2). | C-08 | Client |
+| BR-12.5 | The server accepts drafts, but the client currently submits only the final answers. A preserved draft is not reopened after a retry. | Proposed (§8.4), not implemented | — |
+
+## 13. Completion
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-13.1 | Completion requires all of these:<br>• the attempt is in `post_study` with a valid lease and a matching control version<br>• viewing coverage passes (BR-11.2)<br>• a `video_ended` for every video, in order<br>• client monotonic elapsed time **and** server wall-clock elapsed time are each ≥ total duration × `STUDY_MIN_PLAYBACK_RATIO` (0.9)<br>• a submitted post-study for this assignment and attempt<br>• a `post_study_submitted` event<br>• the acknowledged sequence equals the highest stored sequence (`SYNC_PENDING` otherwise) | Spec §10 | Server: `complete_study_attempt` + repository |
+| BR-13.2 | Completion is atomic and idempotent. The attempt and assignment become `completed` in one transaction, and the slot counts toward quota exactly once. A repeated request returns the existing result. | Spec §10 | Server: SQL |
+| BR-13.3 | Completion and invalidation are serialized by row locks, so only one of them wins. | Spec §10 | Server: SQL |
+| BR-13.4 | A completed participant cannot be assigned again through normal use. | C-04 | Server |
+| BR-13.5 | The client leaves strict mode only after the server confirms completion. If the confirmation is lost, it checks the server status and finishes. | A-20 | Client |
+
+## 14. Background cleanup
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-14.1 | Every minute an external scheduler (cron-job.org) calls `/api/internal/study-cleanup` with `Authorization: Bearer <CRON_SECRET>`. A missing or wrong secret gets `401`. | Default | Server |
+| BR-14.2 | Each run invalidates up to 100 attempts whose lease has expired [`connection_timeout`] and releases up to 100 expired reservations. | Spec §6.2, §8.2 | Server |
+| BR-14.3 | The same reconciliation also runs on each request for that participant's own records, so correctness does not depend on the scheduler. | Default | Server |
+
+## 15. Administration
+
+| ID | Rule | Basis | Where |
+| --- | --- | --- | --- |
+| BR-15.1 | Admins can create combinations with a title (≤ 180 characters), a description (≤ 1000) and a non-negative quota. New combinations are **disabled** placeholders with no videos. | Spec §7.1, R-09 | Server |
+| BR-15.2 | A combination with no videos in its current version cannot be enabled (`COMBINATION_NOT_READY`). Videos and manifests come only from the import script or the future pipeline; there is no upload UI. | Spec §7.1 | Server |
+| BR-15.3 | A quota cannot go below `completed + held` (`QUOTA_BELOW_CURRENT_USAGE`). This check counts every `active` assignment regardless of lease. | Proposed (§6.3) | Server |
+| BR-15.4 | Disabling a combination stops new assignments without changing the content of existing ones. Assignments are pinned to a content version. | Spec §7.1 | Server |
+| BR-15.5 | Invitations, combination changes and exports are written to the admin audit log. | Spec §11.3 | Server |
+| BR-15.6 | Exports (CSV/JSON) identify participants only by pID. They include assignments, attempts, forms, telemetry, combinations and versions. Consents and readiness results are not exported. The email-to-pID mapping is visible only in the live admin pages. | Spec §11.3 | Server: [export.ts](../src/lib/study/export.ts) |
+| BR-15.7 | In CSV exports, cells starting with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'` so spreadsheets do not run them as formulas. | Spec §11.3 | Server |
+
+## 16. Configuration values
+
+Set by environment variable. Defaults are in [config.ts](../src/lib/study/config.ts). Changing a value affects new reservations and attempts only; values already stored are not rewritten.
+
+| Variable | Default | Rule |
+| --- | --- | --- |
+| `STUDY_RESERVATION_DURATION_SECONDS` | 1800 | BR-5.8 (confirmed 30 minutes, C-06) |
+| `STUDY_HEARTBEAT_INTERVAL_SECONDS` | 5 | BR-8.4 |
+| `STUDY_CONNECTION_TIMEOUT_SECONDS` | 20 (must exceed the heartbeat interval) | BR-7.3, BR-8.4, BR-8.5 |
+| `STUDY_TELEMETRY_FLUSH_SECONDS` | 5 | BR-10.4 |
+| `STUDY_PLAYBACK_SAMPLE_SECONDS` | 1 | BR-10.5 |
+| `STUDY_MAX_BUFFERING_SECONDS` | 5 | BR-8.3 |
+| `STUDY_MAX_STARTUP_SECONDS` | 15 | BR-8.3 |
+| `STUDY_MAX_COVERAGE_GAP_SECONDS` | 5 (must exceed the sample interval) | BR-11.2 |
+| `STUDY_READINESS_TTL_SECONDS` | 120 | BR-6.6 |
+| `STUDY_READINESS_SAMPLE_BYTES` / `_TIMEOUT_SECONDS` | 1 MiB / 15 | BR-6.2 |
+| `STUDY_STREAM_BITRATE_MARGIN` / `STUDY_MIN_STREAM_MBPS` | 1.5 / 2 | BR-6.2 |
+| `STUDY_MIN_PLAYBACK_RATIO` | 0.9 | BR-13.1 |
+| `STUDY_ASSIGNMENT_MODE` | `development-stub` (production requires `configured`) | BR-5.4, BR-5.11 |
+| `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` | 4 GiB | BR-6.4 |
+
+Thresholds other than the 30-minute reservation still need calibration with real study media.
+
+## 17. Maintaining this file
+
+When a change adds, removes or alters a rule above, update the rule here and the matching row in [implementation-status.md](implementation-status.md) in the same change. Keep rule IDs stable; mark a removed rule as removed rather than reusing its ID.
