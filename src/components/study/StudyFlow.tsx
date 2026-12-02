@@ -17,6 +17,7 @@ import {
 } from '@/lib/study/zip-client';
 import type { SourceMode, StudyPackageDescriptor, StudyStatus } from '@/types/study';
 import { ParticipantShell, StudyPanel, participantStyles } from './ParticipantShell';
+import { Countdown } from './Countdown';
 import styles from './StudyFlow.module.css';
 
 type PreStep = 'introduction' | 'consent' | 'pre-study' | 'assignment' | 'preparation';
@@ -31,29 +32,6 @@ function initialStep(status: StudyStatus): PreStep {
 function formatDuration(seconds: number) {
   const minutes = Math.round(seconds / 60);
   return minutes > 0 ? `${minutes} phút` : `${seconds} giây`;
-}
-
-function Countdown({ expiresAt, serverTime, onExpire }: { expiresAt: string; serverTime: string; onExpire: () => void }) {
-  const [remaining, setRemaining] = useState(Math.max(0, Date.parse(expiresAt) - Date.parse(serverTime)));
-  const expiredRef = useRef(false);
-  useEffect(() => {
-    expiredRef.current = false;
-    const clockOffset = Date.parse(serverTime) - Date.now();
-    const timer = window.setInterval(() => {
-      const next = Math.max(0, Date.parse(expiresAt) - Date.now() - clockOffset);
-      setRemaining(next);
-      if (next === 0 && !expiredRef.current) {
-        expiredRef.current = true;
-        window.clearInterval(timer);
-        onExpire();
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [expiresAt, onExpire, serverTime]);
-  const totalSeconds = Math.ceil(remaining / 1000);
-  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
-  const seconds = (totalSeconds % 60).toString().padStart(2, '0');
-  return <span className={styles.countdown} aria-live="polite">{minutes}:{seconds}</span>;
 }
 
 function Introduction({ next }: { next: () => void }) {
@@ -276,7 +254,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
     <div className={styles.stack}>
       <div className={styles.assignment}>
         <article className={styles.playlist}><h2>{combination.title}</h2><p>{combination.description}</p><ul className={styles.videoList}>{combination.videos.map((video) => <li className={styles.videoItem} key={video.id}><span className={styles.videoNumber}>{video.sequence}</span><strong>{video.title}</strong><time>{formatDuration(video.durationSeconds)}</time></li>)}</ul></article>
-        <aside className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={assignment.id} expiresAt={assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={expire} /><p>{combination.videos.length} video · khoảng {formatDuration(totalDuration)}. Hết giờ, hệ thống sẽ nhả suất và phân bổ lại khi bạn quay lại.</p></aside>
+        <aside className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={assignment.id} className={styles.countdown} expiresAt={assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={expire} /><p>{combination.videos.length} video · khoảng {formatDuration(totalDuration)}. Hết giờ, hệ thống sẽ nhả suất và phân bổ lại khi bạn quay lại.</p></aside>
       </div>
       <div><span className={styles.legend}>Chọn nguồn phát</span><div className={styles.sourceGrid}>
         <button type="button" className={`${styles.sourceCard} ${source === 'stream' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('stream'); setReady(false); setMessage(''); }}><span className={styles.sourceIcon}><Icon name="wifi" /></span><h2>Streaming từ cloud</h2><p>Video tải dần trong lúc xem. Phù hợp khi đường truyền ổn định.</p><small>Kiểm tra mạng trước khi bắt đầu</small></button>

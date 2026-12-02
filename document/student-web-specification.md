@@ -1,7 +1,7 @@
 # Student Web — Requirements and Study Protocol Specification
 
 Version: 1.3 — Implemented baseline for owner review  
-Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement)  
+Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement; retry grace, C-12 revised)  
 Status: Runnable implementation baseline; protocol, consent and production integrations still require owner/institutional review.
 
 Implementation companion: [Student Web technical design](student-web-technical-design.md), covering Record Web reuse, stack, database locking, playback, ZIP/OPFS preparation, telemetry synchronization, purge, configuration and verification.
@@ -43,7 +43,7 @@ Labels used throughout:
 | C-09 | Leaving the study, switching tabs, minimizing the window, or reloading during that period invalidates the attempt. Warn participants before starting. |
 | C-10 | Technical interruption also requires starting the combination again. Do not resume partial viewing. |
 | C-11 | Delete viewing/study telemetry belonging to an invalid attempt. Preserve pre-study and post-study answers; do not delete the participant account or consent. |
-| C-12 | A retry uses the same combination and reservation while its original deadline has not elapsed. |
+| C-12 | A retry uses the same combination and reservation while the reservation deadline has not elapsed. Each invalid attempt moves that deadline to min(deadline + 10 minutes, invalidation time + 30 minutes), at most 3 times per assignment; both values are configurable. *(Revised 2026-12-02 by the owner; previously the original deadline only.)* |
 | C-13 | Lecture playback is sequential, at 1× speed, with no participant pause, seek, skip, or speed controls. |
 | C-14 | Post-study is available only after all assigned videos have been watched in a valid attempt. |
 | C-15 | Streaming downloads video progressively from cloud storage. ZIP is an alternative that downloads all required resources first and plays them locally through the website. |
@@ -148,12 +148,13 @@ Read the duration from one validated server configuration source, for example `S
 | --- | --- | --- |
 | Assigned, not started, deadline has passed | Release slot; preserve pre-study; rerun algorithm on the next assignment request. | Confirmed |
 | Preparing ZIP or cloud playback, deadline has passed | Preparation does not count as starting. Refuse Start Study and require assignment again. Revalidate any local package against the new assignment. | Derived from C-06 |
-| Invalid attempt, original deadline is still in the future | Retain the slot and combination. Retry the whole combination with a new attempt. | Confirmed |
-| Invalid attempt, original deadline has passed | Release the slot; preserve questionnaires; require assignment again. | Proposed interpretation for review |
+| Invalid attempt | Move the deadline to min(deadline + 10 minutes, now + 30 minutes), at most 3 times per assignment (C-12). | Confirmed (revised 2026-12-02) |
+| Invalid attempt, (extended) deadline is still in the future | Retain the slot and combination. Retry the whole combination with a new attempt. | Confirmed |
+| Invalid attempt, (extended) deadline has passed | Release the slot; preserve questionnaires; require assignment again. | Proposed interpretation for review |
 | Attempt starts before expiry and remains uninterrupted after expiry | Keep the active slot through viewing and post-study. Do not invalidate solely because 30 minutes elapsed. | Proposed interpretation for review |
 | Attempt completes successfully | Convert reserved/active slot to completed exactly once. | Confirmed outcome; atomic implementation proposed |
 
-The 30 minutes are a deadline to start, not a proposed limit on lecture duration. The last two interpretations require particular owner attention because the interview did not explicitly settle them.
+The 30 minutes are a deadline to start, not a proposed limit on lecture duration. The countdown is shown on the preparation screen, on the final confirmation screen (Start Study is disabled once it reaches zero) and after an invalid attempt. The last two interpretations require particular owner attention because the interview did not explicitly settle them.
 
 ### 6.3 Quota invariants
 

@@ -371,6 +371,10 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     maxBufferingSeconds: config.maxBufferingSeconds,
     maxStartupSeconds: config.maxStartupSeconds,
     maxCoverageGapSeconds: config.maxCoverageGapSeconds,
+    // Read by study_retry_deadline() when this attempt is invalidated (BR-9.6).
+    retryGraceSeconds: config.retryGraceSeconds,
+    retryGraceLimit: config.retryGraceLimit,
+    reservationDurationSeconds: config.reservationDurationSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,

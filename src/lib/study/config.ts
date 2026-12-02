@@ -2,6 +2,10 @@ import 'server-only';
 
 export interface StudyConfig {
   reservationDurationSeconds: number;
+  /** Added to the reservation deadline when an attempt is invalidated (0 disables; BR-9.6). */
+  retryGraceSeconds: number;
+  /** Maximum grace extensions per assignment. */
+  retryGraceLimit: number;
   heartbeatIntervalSeconds: number;
   connectionTimeoutSeconds: number;
   telemetryFlushSeconds: number;
@@ -27,6 +31,16 @@ function positiveInteger(name: string, fallback: number) {
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`${name} must be a positive integer.`);
+  }
+  return value;
+}
+
+function nonNegativeInteger(name: string, fallback: number) {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative integer.`);
   }
   return value;
 }
@@ -67,6 +81,8 @@ export function getStudyConfig(): StudyConfig {
 
   return {
     reservationDurationSeconds: positiveInteger('STUDY_RESERVATION_DURATION_SECONDS', 1800),
+    retryGraceSeconds: nonNegativeInteger('STUDY_RETRY_GRACE_SECONDS', 600),
+    retryGraceLimit: nonNegativeInteger('STUDY_RETRY_GRACE_LIMIT', 3),
     heartbeatIntervalSeconds,
     connectionTimeoutSeconds,
     telemetryFlushSeconds: positiveInteger('STUDY_TELEMETRY_FLUSH_SECONDS', 5),

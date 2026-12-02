@@ -103,6 +103,9 @@ if (command === 'verify') {
     IF to_regprocedure('redeem_invitation_link(text,text)') IS NULL THEN
       RAISE EXCEPTION 'Missing redeem_invitation_link';
     END IF;
+    IF to_regprocedure('study_retry_deadline(timestamptz,timestamptz,integer,jsonb)') IS NULL THEN
+      RAISE EXCEPTION 'Missing study_retry_deadline';
+    END IF;
   END $$;`]);
   console.log('Database schema verified.');
   process.exit(0);

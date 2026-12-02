@@ -55,7 +55,7 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 | Item | State (2026-12-02) |
 | --- | --- |
 | Vercel deployment | Deployed (Hobby), Git-triggered from `main`. Latest: 2026-12-02, commit `336f954`. |
-| Neon `studentweb-db` | Schemas `0001` and `0002` applied and verified. `.env.local` points at the **same** database as Production. |
+| Neon `studentweb-db` | Schemas `0001`, `0002` and `0003` applied and verified. `.env.local` points at the **same** database as Production. |
 | Clerk | Configured. Vercel has both Clerk keys (secret: Production; publishable: all environments), and the hosted `/sign-in` renders Clerk. `.env.local` also has keys. Preview has no Clerk secret key. `note/config.md` matches. |
 | First admin | Provisioned: one `app_users` row has role `admin` (checked 2026-12-02). |
 | Cleanup scheduler | cron-job.org job `studentweb cleanup` calls `/api/internal/study-cleanup` every minute (verified `200`). `CRON_SECRET` is Sensitive (unreadable); rotating it means updating Vercel, redeploying, and updating the job header. |
@@ -95,6 +95,7 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `chunk-digest.js` and its parity unit test).
 - **Demo fixture durations:** the demo videos (MDN `flower.mp4`) are 5.055 s long, so fixtures declare 5 s. With the viewing coverage check, declared durations must match the media or completion fails.
 - **Invitation links verified (2026-12-02):** manual end-to-end test with real Clerk on the Neon branch `test-invitation-links` (expires 2026-12-09) passed. Production was migrated to 0002 and deployed on 2026-12-02.
+- **Retry grace (2026-12-02):** migration `0003_retry_grace.sql` is applied to production (dry run in a rolled-back transaction first, no Neon-branch test); it was generated from the 0001 function bodies, so any later change to those three functions must start from 0003, not 0001.
 - **Any database the app runs against needs migration 0002:** the code queries `invitations.source` and `invitation_links` (production already has it; a new Neon branch inherits it from `main`). Clerk sign-up must be public, or link users cannot create accounts.
 - **Demo status for uninvited users** returns `invited: false` (like production) instead of throwing; the join and not-invited screens depend on it.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.

@@ -20,6 +20,7 @@ import {
   restorePreparedPackage,
 } from '@/lib/study/zip-client';
 import type { SourceMode, StudyStatus, StudyVideo, TelemetryEvent } from '@/types/study';
+import { Countdown } from './Countdown';
 import { PostStudyForm } from './PostStudyForm';
 import styles from './StudyRuntime.module.css';
 
@@ -67,6 +68,9 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const phaseRef = useRef<RuntimePhase>('loading');
   const [preloadNext, setPreloadNext] = useState(false);
   const [startStage, setStartStage] = useState('');
+  /** The reservation deadline passed while the confirmation screen was open. */
+  const [reservationExpired, setReservationExpired] = useState(false);
+  const markReservationExpired = useCallback(() => setReservationExpired(true), []);
   const [status, setStatus] = useState<StudyStatus | null>(null);
   const [phase, setPhase] = useState<RuntimePhase>('loading');
   const [confirmed, setConfirmed] = useState(false);
@@ -470,12 +474,22 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
 
   if (phase === 'loading') return <div className={styles.readyShell}><p>Đang tải phiên study…</p></div>;
   if (phase === 'error') return <div className={styles.readyShell}><div className={styles.readyCard}><div className={styles.readyBody}><p className={styles.error}>{error}</p><Link className={styles.back} href="/">Quay lại trang chuẩn bị</Link></div></div></div>;
-  if (phase === 'invalid') return <div className={styles.invalidOverlay}><div className={styles.invalidCard}><span className={styles.invalidIcon}><Icon name="warning" size={28} /></span><h1>Phiên xem không còn hợp lệ</h1><p>Tiến trình và telemetry xem của lần này đã bị xóa. Pre-study và câu trả lời form đã lưu vẫn được giữ. Nếu thời hạn còn hiệu lực, bạn có thể thực hiện lại toàn bộ playlist cũ.</p><Link href="/">Quay lại và kiểm tra suất</Link></div></div>;
+  if (phase === 'invalid') {
+    // After invalidation the server may have extended the deadline (BR-9.6) or released the slot.
+    const retryAssignment = status?.assignment?.status === 'retry_required' ? status.assignment : null;
+    return <div className={styles.invalidOverlay}><div className={styles.invalidCard}><span className={styles.invalidIcon}><Icon name="warning" size={28} /></span><h1>Phiên xem không còn hợp lệ</h1><p>Tiến trình và telemetry xem của lần này đã bị xóa. Pre-study và câu trả lời form đã lưu vẫn được giữ.</p>
+      {retryAssignment && status
+        ? <p className={styles.reservation}><span>Bạn vẫn giữ suất và có thể xem lại toàn bộ playlist trong</span><Countdown key={retryAssignment.reservationExpiresAt} className={styles.countdown} expiresAt={retryAssignment.reservationExpiresAt} serverTime={status.serverTime} /></p>
+        : status?.assignment?.status === 'released' && <p>Thời hạn giữ suất đã hết nên suất đã được trả lại. Hãy quay lại trang chính để nhận playlist mới.</p>}
+      <Link href="/">Quay lại và kiểm tra suất</Link></div></div>;
+  }
   if (phase === 'ready') return <div className={styles.readyShell}><section className={styles.readyCard}><header className={styles.readyHeader}><span>Xác nhận cuối cùng</span><h1>Sẵn sàng bắt đầu study?</h1><p>Từ thời điểm bấm nút bên dưới đến khi khảo sát cuối được gửi thành công, phiên phải diễn ra liên tục.</p></header><div className={styles.readyBody}>
     <ul className={styles.ruleList}><li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×.</li><li className={styles.rule}><Icon name="check" /> Không chuyển tab, thu nhỏ, tải lại hoặc thoát toàn màn hình.</li><li className={styles.rule}><Icon name="check" /> Không pause, tua, bỏ qua hoặc thay đổi tốc độ.</li><li className={styles.rule}><Icon name="check" /> Sự cố kỹ thuật cũng yêu cầu xem lại playlist từ đầu.</li></ul>
     <label className={styles.confirm}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.</span></label>
+    {status?.assignment && ['reserved', 'retry_required'].includes(status.assignment.status) && <div className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={status.assignment.reservationExpiresAt} className={styles.countdown} expiresAt={status.assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={markReservationExpired} /></div>}
+    {reservationExpired && <p className={styles.error}>Đã hết thời hạn giữ suất. Hãy quay lại trang chính để nhận playlist mới.</p>}
     {error && <p className={styles.error}>{error}</p>}
-    <button className={styles.start} type="button" disabled={!confirmed || busy} onClick={() => void start()}><Icon name="play" /> {busy ? (startStage || 'Đang bắt đầu…') : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
+    <button className={styles.start} type="button" disabled={!confirmed || busy || reservationExpired} onClick={() => void start()}><Icon name="play" /> {busy ? (startStage || 'Đang bắt đầu…') : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
   </div></section></div>;
 
   const combination = status?.combination;

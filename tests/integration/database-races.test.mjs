@@ -174,3 +174,54 @@ test('an invitation link with max_uses = 1 admits exactly one of two concurrent 
     await sql`DELETE FROM invitation_links WHERE id = ${links[0].id}::uuid;`;
   }
 });
+
+test('invalidation applies the retry grace from the attempt snapshot, capped and limited', { skip: skipReason }, async () => {
+  const ready = await sql`SELECT to_regprocedure('study_retry_deadline(timestamptz,timestamptz,integer,jsonb)') IS NOT NULL AS ready;`;
+  assert.equal(ready[0].ready, true, 'Apply migration 0003_retry_grace to the isolated test database first.');
+  const fixture = ids(1);
+  const assignmentId = randomUUID();
+  const grace = JSON.stringify({ retryGraceSeconds: 600, retryGraceLimit: 1, reservationDurationSeconds: 1800 });
+  const startAttempt = async (attemptNumber, snapshot, deadlineSql) => {
+    const attemptId = randomUUID();
+    await sql.query(`UPDATE assignments SET status = 'active', reservation_expires_at = ${deadlineSql} WHERE id = $1::uuid`, [assignmentId]);
+    await sql`INSERT INTO attempts (id, assignment_id, attempt_number, control_version, status, source_mode,
+        lease_expires_at, started_at, policy_snapshot)
+      VALUES (${attemptId}::uuid, ${assignmentId}::uuid, ${attemptNumber}, ${attemptNumber}, 'watching', 'stream',
+        NOW() + INTERVAL '1 minute', NOW(), ${snapshot}::jsonb);`;
+    return attemptId;
+  };
+  const invalidate = async (attemptId, controlVersion) => {
+    const rows = await sql`SELECT invalidate_study_attempt(${fixture.participantIds[0]}::uuid, ${attemptId}::uuid,
+      ${controlVersion}, 'grace-test') AS result;`;
+    const state = await sql`SELECT status, retry_extensions,
+        EXTRACT(EPOCH FROM (reservation_expires_at - NOW()))::integer AS seconds_left
+      FROM assignments WHERE id = ${assignmentId}::uuid;`;
+    return { result: rows[0].result, ...state[0] };
+  };
+  try {
+    await seedBase(fixture, 1);
+    await sql`INSERT INTO assignments (id, participant_id, combination_id, combination_version, status,
+        selector_version, assigned_at, reservation_expires_at)
+      VALUES (${assignmentId}::uuid, ${fixture.participantIds[0]}::uuid, ${fixture.combinationId}::uuid, 1,
+        'active', 'db-grace-test-v1', NOW(), NOW() + INTERVAL '2 minutes');`;
+
+    // Invalidated 5 minutes after the deadline: old + 10 min leaves about 5 minutes to retry.
+    const first = await invalidate(await startAttempt(1, grace, "NOW() - INTERVAL '5 minutes'"), 1);
+    assert.equal(first.status, 'retry_required');
+    assert.equal(first.retry_extensions, 1);
+    assert.ok(first.seconds_left > 240 && first.seconds_left <= 300, String(first.seconds_left));
+
+    // The limit (1) is used up: the next invalidation keeps the deadline.
+    const second = await invalidate(await startAttempt(2, grace, "NOW() + INTERVAL '2 minutes'"), 2);
+    assert.equal(second.retry_extensions, 1);
+    assert.ok(second.seconds_left > 90 && second.seconds_left <= 120, String(second.seconds_left));
+
+    // An attempt started under the old rule (no grace keys) is released once its deadline passed.
+    const legacy = await invalidate(await startAttempt(3, '{}', "NOW() - INTERVAL '1 minute'"), 3);
+    assert.equal(legacy.status, 'released');
+  } finally {
+    await sql`DELETE FROM attempts WHERE assignment_id = ${assignmentId}::uuid;`;
+    await sql`DELETE FROM assignments WHERE id = ${assignmentId}::uuid;`;
+    await cleanup(fixture);
+  }
+});

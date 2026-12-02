@@ -39,6 +39,17 @@ const linksSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 
+const reservationSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/reservation-policy.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadReservationPolicy() {
+  const exported = { exports: {} };
+  vm.runInNewContext(reservationSource, { module: exported, exports: exported.exports, Math, Number, Date });
+  return exported.exports;
+}
+
 function loadLinks() {
   const exported = { exports: {} };
   vm.runInNewContext(linksSource, { module: exported, exports: exported.exports, Date, crypto, TextEncoder, Uint8Array, Array, String, btoa });
@@ -69,6 +80,8 @@ function fixture() {
       if (name === '@/lib/study/config') {
         return { getStudyConfig: () => ({
           reservationDurationSeconds: 60,
+          retryGraceSeconds: 600,
+          retryGraceLimit: 3,
           heartbeatIntervalSeconds: 5,
           connectionTimeoutSeconds: 20,
           telemetryFlushSeconds: 5,
@@ -85,6 +98,7 @@ function fixture() {
       if (name === '@/lib/study/assignment-selector') return loadSelector();
       if (name === '@/lib/study/viewing-coverage') return loadCoverage();
       if (name === '@/lib/study/invitation-links') return loadLinks();
+      if (name === '@/lib/study/reservation-policy') return loadReservationPolicy();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -280,4 +294,29 @@ test('revoked and expired links refuse new participants; export records the join
   assert.equal(sources['joined@example.com'], 'link');
   assert.equal(sources['student.demo@example.com'], 'admin');
   assert.deepEqual(JSON.parse(JSON.stringify(api.demoAdminExport().participants.map((row) => row.invitationSource).sort())), ['admin', 'link']);
+});
+
+test('invalidation extends the reservation by the grace period, capped at the reservation duration, at most 3 times', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  const assignment = api.demoAssign(email);
+  const original = Date.parse(assignment.reservationExpiresAt);
+  const deadlines = [];
+  for (let round = 1; round <= 4; round += 1) {
+    api.demoReadiness(email, 'stream', {});
+    const attempt = api.demoStart(email, 'stream');
+    const invalid = api.demoInvalidate(email, attempt.id, attempt.controlVersion, 'page-hidden');
+    assert.equal(invalid.retryEligible, true);
+    assert.equal(invalid.assignment.status, 'retry_required');
+    deadlines.push(Date.parse(invalid.assignment.reservationExpiresAt));
+  }
+  // The fixture's reservation lasts 60 s, so each extension is capped at "now + 60 s":
+  // the deadline grows for three invalidations and then stays put.
+  for (let index = 0; index < 3; index += 1) {
+    assert.ok(deadlines[index] >= original, `round ${index + 1} never shortens`);
+    assert.ok(deadlines[index] - Date.now() <= 60_000 + 1000, `round ${index + 1} stays within the cap`);
+  }
+  assert.equal(deadlines[3], deadlines[2], 'the fourth invalidation gets no extension');
 });

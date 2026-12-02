@@ -13,6 +13,7 @@ import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import { invitationLinkRejection, invitationLinkStatus } from '@/lib/study/invitation-links';
+import { retryDeadline } from '@/lib/study/reservation-policy';
 
 interface DemoParticipant {
   id: string;
@@ -25,6 +26,8 @@ interface DemoParticipant {
   telemetry: TelemetryEvent[];
   sourceMode: SourceMode | null;
   completed: boolean;
+  /** Grace extensions used by the current assignment (BR-9.6). */
+  retryExtensions?: number;
 }
 
 interface DemoInvitation {
@@ -225,6 +228,7 @@ export function demoAssign(email: string) {
     stateVersion: 1,
   };
   item.attempt = null;
+  item.retryExtensions = 0;
   candidate.heldCount += 1;
   return clone(item.assignment);
 }
@@ -287,6 +291,29 @@ export function demoStart(email: string, sourceMode: SourceMode) {
   return clone(item.attempt);
 }
 
+/**
+ * Same rule as study_retry_deadline() in 0003_retry_grace.sql. The demo has no per-attempt
+ * policy snapshot, so it uses the current configuration. Returns whether a retry is allowed.
+ */
+function applyRetryGrace(item: DemoParticipant) {
+  const assignment = item.assignment;
+  if (!assignment) return false;
+  const config = getStudyConfig();
+  const invalidatedAt = now();
+  const { deadline, extended } = retryDeadline(new Date(assignment.reservationExpiresAt), invalidatedAt,
+    item.retryExtensions ?? 0, {
+      retryGraceSeconds: config.retryGraceSeconds,
+      retryGraceLimit: config.retryGraceLimit,
+      reservationDurationSeconds: config.reservationDurationSeconds,
+    });
+  if (extended) item.retryExtensions = (item.retryExtensions ?? 0) + 1;
+  const eligible = deadline.getTime() > invalidatedAt.getTime();
+  assignment.reservationExpiresAt = deadline.toISOString();
+  assignment.status = eligible ? 'retry_required' : 'released';
+  assignment.stateVersion += 1;
+  return eligible;
+}
+
 function currentAttempt(email: string, attemptId: string, controlVersion: number, requireLive = true) {
   const item = participant(email);
   const attempt = item.attempt;
@@ -297,12 +324,7 @@ function currentAttempt(email: string, attemptId: string, controlVersion: number
     item.telemetry = [];
     attempt.status = 'invalid';
     attempt.currentVideoSequence = 0;
-    if (item.assignment) {
-      item.assignment.status = Date.parse(item.assignment.reservationExpiresAt) > Date.now()
-        ? 'retry_required'
-        : 'released';
-      item.assignment.stateVersion += 1;
-    }
+    if (item.assignment) applyRetryGrace(item);
     throw new StudyError(409, 'ATTEMPT_INVALID', 'The attempt connection lease expired.');
   }
   return { item, attempt };
@@ -362,9 +384,7 @@ export function demoInvalidate(email: string, attemptId: string, controlVersion:
   attempt.currentVideoSequence = 0;
   item.telemetry = [];
   if (!item.assignment) throw new StudyError(409, 'ASSIGNMENT_REQUIRED', 'Assignment not found.');
-  const eligible = Date.parse(item.assignment.reservationExpiresAt) > Date.now();
-  item.assignment.status = eligible ? 'retry_required' : 'released';
-  item.assignment.stateVersion += 1;
+  const eligible = applyRetryGrace(item);
   return { retryEligible: eligible, reason, assignment: clone(item.assignment), attempt: clone(attempt) };
 }
 

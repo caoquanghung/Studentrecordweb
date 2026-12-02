@@ -55,3 +55,6 @@
 .invalidCard p { margin: 10px auto 22px; color: var(--body); font-size: 13px; line-height: 1.65; }
 .invalidCard a { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0 18px; color: white; border-radius: 11px; background: var(--blue-700); font-weight: 800; }
 @media (max-width: 680px) { .readyShell { padding: 10px; } .readyHeader, .readyBody, .postHeader, .postForm { padding-inline: 18px; } .videoMeta { align-items: flex-start; flex-direction: column; } .postActions { align-items: stretch; flex-direction: column; } .postActions button { width: 100%; } }
+/* Reservation countdown on the confirmation and invalid-attempt screens (BR-5.8, BR-9.6). */
+.reservation { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: #f8fafc; font-size: 13px; color: var(--body); }
+.countdown { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 20px; font-weight: 700; color: var(--ink); }

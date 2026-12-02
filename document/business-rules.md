@@ -75,7 +75,7 @@ Each rule gives its basis:
 | BR-5.5 | Quota is rechecked atomically when the reservation is committed (`reserve_study_assignment`, with row locks). Two participants racing for the last slot cannot both get it. Balancing is best effort; quota is exact. | Spec §6.3 | Server: SQL |
 | BR-5.6 | If the chosen combination fills or changes before the commit, selection reruns on fresh data, up to 10 rounds, and then returns `NO_CAPACITY`. | Spec §6.3 | Server |
 | BR-5.7 | A repeated request returns the existing assignment instead of consuming another slot. A completed participant always gets back their completed assignment. | Spec §6.3 | Server: SQL |
-| BR-5.8 | A reservation is a deadline to **start**: `STUDY_RESERVATION_DURATION_SECONDS` (1800 s = 30 min). The deadline is stored on the assignment. Refreshing, preparing or retrying never extends it. | C-06 | Server |
+| BR-5.8 | A reservation is a deadline to **start**: `STUDY_RESERVATION_DURATION_SECONDS` (1800 s = 30 min). The deadline is stored on the assignment. Refreshing, preparing or retrying never extends it; only an invalid attempt can (BR-9.6). The countdown is shown on the preparation screen and the final confirmation screen, where Start is disabled once it reaches zero. | C-06; owner 2026-12-02 | Server; client [Countdown.tsx](../src/components/study/Countdown.tsx) |
 | BR-5.9 | A reservation that expires without a start is released. Coming back later runs selection again, which may pick a different combination. | C-06, C-07 | Server |
 | BR-5.10 | Each assignment stores `selector_version` and the selection result in `selector_metadata`. Questionnaire answers are never stored there. | Spec §6.4 | Server |
 | BR-5.11 | In production, `STUDY_ASSIGNMENT_MODE` must be `configured`. The first-eligible development stub cannot be used there. | Spec §6.4 | Server: [config.ts](../src/lib/study/config.ts) |
@@ -122,8 +122,9 @@ Each rule gives its basis:
 | BR-9.1 | The attempt's viewing telemetry is deleted at once, on the server and from the local queue. | C-11, Spec §8.3 | Server: `invalidate_study_attempt` |
 | BR-9.2 | The participant, invitation, consent, pre-study and any saved post-study answers are preserved. | C-11 | Server |
 | BR-9.3 | Late events for an invalid attempt are rejected and can never recreate deleted telemetry. | Spec §8.3 | Server |
-| BR-9.4 | Before the reservation deadline, the assignment becomes `retry_required`: same combination, same deadline. After the deadline it is released, and the participant must be reassigned. | C-12, Spec §6.2 | Server |
+| BR-9.4 | After the deadline update of BR-9.6: while the deadline is still in the future, the assignment becomes `retry_required` (same combination). Otherwise it is released, and the participant must be reassigned. | C-12 (revised 2026-12-02), Spec §6.2 | Server |
 | BR-9.5 | The attempt row keeps its status, timestamp and a coarse reason code. Admins can see the code and it is exported. Whether to keep it at all is still under review. | Proposed; R-02 pending | Server |
+| BR-9.6 | **Retry grace.** Each invalid attempt moves the deadline to max(deadline, min(deadline + `STUDY_RETRY_GRACE_SECONDS` (600), invalidation time + `STUDY_RESERVATION_DURATION_SECONDS` (1800))), at most `STUDY_RETRY_GRACE_LIMIT` (3) times per assignment (`assignments.retry_extensions`). This applies to every invalidation path, including lease timeouts. The values come from the attempt's `policy_snapshot`, so attempts started before 2026-12-02 keep the original deadline. The invalid-attempt screen shows the remaining retry time. | Owner 2026-12-02 (C-12 revised) | Server: SQL `study_retry_deadline` (migration 0003), mirrored in [reservation-policy.ts](../src/lib/study/reservation-policy.ts) |
 
 ## 10. Telemetry
 
@@ -191,7 +192,9 @@ Set by environment variable. Defaults are in [config.ts](../src/lib/study/config
 
 | Variable | Default | Rule |
 | --- | --- | --- |
-| `STUDY_RESERVATION_DURATION_SECONDS` | 1800 | BR-5.8 (confirmed 30 minutes, C-06) |
+| `STUDY_RESERVATION_DURATION_SECONDS` | 1800 | BR-5.8 (confirmed 30 minutes, C-06); also the cap of BR-9.6 |
+| `STUDY_RETRY_GRACE_SECONDS` | 600 (0 disables) | BR-9.6 |
+| `STUDY_RETRY_GRACE_LIMIT` | 3 (0 disables) | BR-9.6 |
 | `STUDY_HEARTBEAT_INTERVAL_SECONDS` | 5 | BR-8.4 |
 | `STUDY_CONNECTION_TIMEOUT_SECONDS` | 20 (must exceed the heartbeat interval) | BR-7.3, BR-8.4, BR-8.5 |
 | `STUDY_TELEMETRY_FLUSH_SECONDS` | 5 | BR-10.4 |

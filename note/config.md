@@ -14,7 +14,7 @@ This guide describes the existing deployment and the configuration still needed.
 | Build settings | Done | Next.js, Node `24.x`, `npm ci`, `npm run build`, default output directory |
 | Deployment | Done | Git-triggered from `main` on push. Latest: 2026-12-02, commit `336f954` (assignment selector, study runtime fixes, invitation links, search-engine exclusion) |
 | Neon | Done | Separate Free resource `studentweb-db`, connected to Production and Development |
-| Database schema | Done | `0001_initial_study` and `0002_invitation_links` (2026-12-02) applied and verified |
+| Database schema | Done | `0001_initial_study`, `0002_invitation_links` and `0003_retry_grace` (2026-12-02) applied and verified |
 | Application URL variable | Done | `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` in Production |
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
@@ -184,7 +184,9 @@ These are implemented defaults in [config.ts](../src/lib/study/config.ts), excep
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `STUDY_RESERVATION_DURATION_SECONDS` | `1800` | Confirmed 30-minute pre-start slot reservation |
+| `STUDY_RESERVATION_DURATION_SECONDS` | `1800` | Confirmed 30-minute pre-start slot reservation; also the cap on remaining time after a retry grace |
+| `STUDY_RETRY_GRACE_SECONDS` | `600` | Added to the reservation deadline when an attempt is invalidated (`0` disables) |
+| `STUDY_RETRY_GRACE_LIMIT` | `3` | Maximum grace extensions per assignment (`0` disables) |
 | `STUDY_HEARTBEAT_INTERVAL_SECONDS` | `5` | Active heartbeat cadence |
 | `STUDY_CONNECTION_TIMEOUT_SECONDS` | `20` | Server lease expiry after lost contact |
 | `STUDY_TELEMETRY_FLUSH_SECONDS` | `5` | Queued event synchronization cadence |
@@ -260,7 +262,7 @@ CLI deployment can upload the current worktree. Git-triggered deployments use th
 
 After changing Vercel environment variables, redeploy. Confirm the deployment is Ready, open the fixed website URL, verify Clerk sign-in, provision the admin and test an invitation. Full assignment/playback/post-study testing remains pending the deferred assignment integration.
 
-Migrations `0001` and `0002` are applied to production. For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
+Migrations `0001` to `0003` are applied to production. For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
 
 ```bash
 npm run db:status

@@ -46,6 +46,8 @@ test('uses one configurable reservation policy without coupling it to liveness',
     JSON.parse(JSON.stringify(getStudyConfig())),
     {
       reservationDurationSeconds: 73,
+      retryGraceSeconds: 600,
+      retryGraceLimit: 3,
       heartbeatIntervalSeconds: 4,
       connectionTimeoutSeconds: 19,
       telemetryFlushSeconds: 7,
@@ -84,6 +86,13 @@ test('rejects malformed durations and a timeout that cannot outlive a heartbeat'
     });
     assert.throws(() => getStudyConfig(), /must be greater than the heartbeat interval/);
   }
+
+  for (const [name, value] of [['STUDY_RETRY_GRACE_SECONDS', '-1'], ['STUDY_RETRY_GRACE_LIMIT', '1.5']]) {
+    assert.throws(() => loadConfig({ NODE_ENV: 'test', [name]: value }).getStudyConfig(), new RegExp(`${name} must be a non-negative integer`));
+  }
+  const disabled = loadConfig({ NODE_ENV: 'test', STUDY_RETRY_GRACE_SECONDS: '0', STUDY_RETRY_GRACE_LIMIT: '0' }).getStudyConfig();
+  assert.equal(disabled.retryGraceSeconds, 0);
+  assert.equal(disabled.retryGraceLimit, 0);
 
   const coarseGap = loadConfig({ NODE_ENV: 'test', STUDY_PLAYBACK_SAMPLE_SECONDS: '5', STUDY_MAX_COVERAGE_GAP_SECONDS: '5' });
   assert.throws(() => coarseGap.getStudyConfig(), /must be greater than the playback sample interval/);
