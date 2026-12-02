@@ -14,7 +14,7 @@ This guide describes the existing deployment and the configuration still needed.
 | Build settings | Done | Next.js, Node `24.x`, `npm ci`, `npm run build`, default output directory |
 | Deployment | Done | Git-triggered from `main` on push. Latest: 2026-12-02, commit `336f954` (assignment selector, study runtime fixes, invitation links, search-engine exclusion) |
 | Neon | Done | Separate Free resource `studentweb-db`, connected to Production and Development |
-| Database schema | Partial | `0001_initial_study`, `0002_invitation_links` and `0003_retry_grace` (2026-12-02) applied and verified. `0004_media_sources` and `0005_counterbalanced_designs` are pending on production (applied on the Neon test branch) |
+| Database schema | Partial | `0001_initial_study`, `0002_invitation_links` and `0003_retry_grace` (2026-12-02) applied and verified. `0004_media_sources` and `0005_counterbalanced_designs` applied to production on 2026-12-02 after a rolled-back dry run |
 | Application URL variable | Done | `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` in Production |
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
@@ -297,7 +297,7 @@ CLI deployment can upload the current worktree. Git-triggered deployments use th
 
 After changing Vercel environment variables, redeploy. Confirm the deployment is Ready, open the fixed website URL, verify Clerk sign-in, provision the admin and test an invitation. Full assignment/playback/post-study testing remains pending the deferred assignment integration.
 
-Migrations `0001` to `0003` are applied to production; `0004_media_sources` and `0005_counterbalanced_designs` are pending (both expand-only, safe to apply before deploying the code that uses them; 0005 requires 0004). For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
+Migrations `0001` to `0005` are applied to production (0004 and 0005 on 2026-12-02). For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
 
 ```bash
 npm run db:status
