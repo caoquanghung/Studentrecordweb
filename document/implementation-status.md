@@ -1,8 +1,8 @@
 # Student Web — Implementation Status
 
 Audit date: 2026-12-01  
-Code baseline: commit `336f954` (2026-12-02, branch `main`, deployed). First audited at `adcd125` on 2026-12-01 and updated with every change since.  
-Compared against: [specification v1.3](student-web-specification.md), [technical design v0.2](student-web-technical-design.md), [README](../README.md), [configuration notes](../note/config.md).
+Code baseline: branch `feat/local-package-download` (2026-12-02, not yet merged; `main` at `7f3369a` is deployed). First audited at `adcd125` on 2026-12-01 and updated with every change since.  
+Compared against: [specification v1.4](student-web-specification.md), [technical design v0.2](student-web-technical-design.md), [README](../README.md), [configuration notes](../note/config.md).
 
 ## 1. Purpose
 
@@ -52,7 +52,7 @@ Rows marked **Undocumented** and section 7 list implemented behavior that the do
 | Consent and age/permission | Partial | No Decline action, assent, or guardian route |
 | Pre-study / post-study forms | Partial | Field deviations; no draft autosave or reuse |
 | Assignment and reservation | Partial | Idempotency keys unused |
-| Readiness and media preparation | Partial | Startup buffer not measured; ZIP extraction (not hashing) on the main thread; Blob-fallback packages not reload-safe |
+| Readiness and media preparation | Partial | Startup buffer not measured; Drive delivery not load-tested (per-IP throttling observed) |
 | Strict attempt and liveness | Done | No second-tab coordination; no Stop Study action |
 | Telemetry and purge | Done | Narrow event catalog; purge always synchronous |
 | Completion | Done | — |
@@ -123,26 +123,27 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 | POST-11 / POST-12 | C | Done | ≤ 1,000 characters. |
 | Form timing (openedAt, submittedAt, wall elapsed, visible active) | B, C | Done | [form-timing.ts](../src/lib/study/form-timing.ts). There is no section-level timing and no draft-save timestamps. |
 
-### 5.4 Preparation, readiness, and ZIP
+### 5.4 Preparation, readiness, and the local package
 
 | Requirement | Source | Status | Notes |
 | --- | --- | --- | --- |
 | Cloud streaming readiness from asset bitrate × margin | Spec §7.2, TD §7.3 | Partial | Measures throughput on one range of the first video, then sends a 1-byte range request to every later video and fails if any is unreachable ([readiness-client.ts](../src/lib/study/readiness-client.ts)). `canPlayType` receives the full `mimeType`, which may carry a codecs parameter (for example `video/mp4; codecs="avc1.640028, mp4a.40.2"`) for an exact codec check; with a bare container type it only checks the container. The startup buffer is not measured. |
-| Readiness refreshed at Start Study | — | **Undocumented** | Readiness evidence expires after `STUDY_READINESS_TTL_SECONDS` (120 s), so Start re-submits it after entering fullscreen: streaming re-runs the probe; ZIP re-posts the evidence of the package already verified in the tab (`preparedPackageEvidence`). Preparation shows a ZIP verified earlier in the tab as ready instead of requiring a re-import. Demo mode never enforces the TTL. |
-| Server revalidation of readiness evidence | — | **Undocumented** | `saveReadiness` ([repository.ts:320](../src/lib/study/repository.ts#L320)) recomputes the required Mbps. It also requires `testedVideoId` to be the first video and the sample to be ≥ 64 KiB. It also requires `reachableVideoCount` to equal the playlist length. For ZIP, it requires a matching `packageId` and video count. |
-| A failed stream check still allows ZIP; good network also allows ZIP | C-15, C-16 | Done | Both modes are always selectable. |
+| Readiness refreshed at Start Study | — | **Undocumented** | Readiness evidence expires after `STUDY_READINESS_TTL_SECONDS` (120 s), so Start re-submits it after entering fullscreen: streaming re-runs the probe; the local package re-posts the evidence of the package already verified (`preparedPackageEvidence`). Preparation shows a package verified earlier as ready instead of downloading again. Demo mode never enforces the TTL. |
+| Server revalidation of readiness evidence | — | **Undocumented** | `saveReadiness` ([repository.ts](../src/lib/study/repository.ts)) recomputes the required Mbps. It also requires `testedVideoId` to be the first video and the sample to be ≥ 64 KiB. It also requires `reachableVideoCount` to equal the playlist length. For the local package (source mode `zip`), it requires a matching `packageId` and video count; the demo store applies the same check. |
+| A failed stream check still allows the local package; good network also allows it | C-15, C-16 | Done | Both modes are always selectable. |
 | Audio test before Start Study | Spec §7.4 | Done | Web Audio tone plus explicit confirmation. |
-| ZIP download (streamed to disk, bounded Blob fallback) | TD §8.1 | Done | [zip-client.ts:343](../src/lib/study/zip-client.ts#L343). |
-| ZIP import validation (paths, entries, ratio, sizes, chunk hashes, decode, duration) | Spec §7.3, TD §8.2 | Done | [zip-client.ts:227](../src/lib/study/zip-client.ts#L227). |
-| Extraction in a Web Worker | TD §2, §8.2 | Partial | Chunk hashing runs in a Web Worker served as a static file ([public/workers/chunk-digest.js](../public/workers/chunk-digest.js)), falling back to the main thread if the worker fails. It is not bundled because Turbopack copies `new Worker(new URL(...))` sources as raw assets; a unit test keeps it in sync with [chunk-digests.ts](../src/lib/study/chunk-digests.ts). ZIP entry extraction (zip.js) still runs on the main thread. |
-| Prepared package survives reload / is cleaned up | TD §8.2, §11 | Done (OPFS) | An IndexedDB record (`studentweb-prepared-package`) points at the OPFS package directory; Preparation and the runtime restore it after a reload or an invalid attempt (`restorePreparedPackage`). OPFS directories not referenced by the record are deleted on restore and after each new preparation; completion deletes the package and the record. Packages held in the 256 MiB Blob fallback are still lost on reload. |
-| Direct preparation without a ZIP file | Spec §7.3 | **Undocumented** | "Chuẩn bị trực tiếp" streams each video from cloud storage into OPFS and applies the same size, chunk-digest and decode checks as an imported ZIP (`prepareDirectPackage`), removing the download-then-import round trip. It needs writable OPFS handles (Chrome, Edge); other browsers see a notice to use Chrome or Edge. Download ZIP and Import ZIP remain available. Readiness is recorded as source mode `zip`. |
-| ZIP limits as configuration | TD §14 | Partial | Only `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` is configurable. These are code constants: 256 entries, 1 MiB manifest, compression ratio 200, 256 MiB Blob fallback, and duration tolerance max(2 s, 2 %). |
+| Media package contract v2 | Spec §7.1, §7.3; [contract](media-package-contract.md) | Done | `GET /api/study/package` returns the v2 descriptor ([package-descriptor.ts](../src/lib/study/package-descriptor.ts)): sorted videos with URL, exact size and `sha256-chunks-v1` integrity. Missing sizes or digests give `PACKAGE_UNAVAILABLE`. v1 fields (`manifest`, `manifestSha256`, `relativePath`) are gone. |
+| Media sources by provider (`url`, `gdrive`) | Contract §B–C | Done | Migration [0004_media_sources.sql](../database/migrations/0004_media_sources.sql) adds `media_provider` and `media_file_id`. The server builds URLs per request ([media-source.ts](../src/lib/study/media-source.ts)); Drive URLs use `GOOGLE_DRIVE_API_KEY`, and missing configuration fails closed with `MEDIA_NOT_CONFIGURED`. Migration 0004 is **not applied** to production yet. |
+| Media import | Contract §B | Done | [import-media-combination.mjs](../scripts/import-media-combination.mjs) validates a manifest, downloads each video once, checks size and MD5 against Drive, content type, CORS and duration, computes 8 MiB chunk digests, warns about non-faststart MP4, and writes only with `--apply`. Verified with a URL source; the Drive download path was blocked by Google's per-IP throttling during testing (see §7). |
+| Local package download into OPFS | Spec §7.3, TD §8 | Done | One button, "Tải video về trình duyệt", with progress, stop and resume ([local-package.ts](../src/lib/study/local-package.ts)). A static worker ([package-download.js](../public/workers/package-download.js)) writes through sync access handles, verifies each chunk as it arrives, re-hashes stored chunks before resuming with `Range`, and rejects non-video responses. Verified in demo mode on Chromium and Firefox (download, automatic retry after a network error, rejection of an HTML page, restore after reload). WebKit could not run on this macOS 14 machine, so Safari is unverified. ZIP download/import and their libraries were removed. |
+| Prepared package survives reload / is cleaned up | TD §8.2, §11 | Done (OPFS) | An IndexedDB record (`studentweb-local-package`) marks the OPFS package complete; Preparation and the runtime restore it after a reload or an invalid attempt (`restorePreparedPackage`). Starting a download deletes other package directories and the retired ZIP-era index; completion deletes all package files. When the record is missing but every file is still stored, Preparation re-verifies the files on disk automatically and reuses them without a network request (e2e-tested). |
+| Local package limits as configuration | TD §14 | Partial | Only `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` is configurable. These are code constants: 5 automatic network retries per video, 1 integrity retry, chunk size 64 KiB–64 MiB (imports use 8 MiB), and duration tolerance max(2 s, 2 %). |
 
 ### 5.5 Strict attempt and playback
 
 | Requirement | Source | Status | Notes |
 | --- | --- | --- | --- |
+| Retry after an invalid attempt from the study page | C-12, BR-9.4 | Done | Fixed 2026-12-02: the study page used to show the invalid screen for good once the latest attempt was invalid, even while the assignment was `retry_required`. It now opens the Start screen with a notice, and the invalid screen offers "Xem lại từ đầu". Starting an attempt also deletes leftover telemetry queues of earlier attempts (`purgeOtherTelemetryQueues`). Covered by an e2e test. |
 | Server-authorized start, fresh attempt/control version, deadline check | Spec §8, TD §6.4 | Done | `start_study_attempt` ([0001_initial_study.sql:327](../database/migrations/0001_initial_study.sql#L327)). |
 | Fullscreen required for playback and post-study | Spec §8.1 | Done | [StudyRuntime.tsx](../src/components/study/StudyRuntime.tsx). |
 | Invalidate on hidden page, window blur, fullscreen exit, reload/unload, pause, seek, rate change, media error, prolonged buffering | C-09, C-13, §7.4 | Done | `beforeunload` only shows the browser warning. `pagehide` (and the other signals) start the invalidation request synchronously with `fetch` `keepalive`, so it outlives the page; answering "Stay" no longer revokes the attempt. A reload into an active attempt invalidates it. |
@@ -200,7 +201,8 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 
 | Item | Where | Note |
 | --- | --- | --- |
-| Manifest digest serialization | [import-recordweb-test-combination.mjs:124](../scripts/import-recordweb-test-combination.mjs#L124), [zip-client.ts](../src/lib/study/zip-client.ts) | `manifest_sha256` is SHA-256 over `JSON.stringify(manifest, null, 2)`, with keys in this order: `schemaVersion`, `combinationId`, `contentVersion`, `packageId`, `videos[]` (`videoId`, `sequence`, `relativePath`, `mimeType`, `durationSeconds`, `sizeBytes`, `integrity`). The browser-built ZIP validates only because it reproduces that order. The processing pipeline must use the same serialization, or the contract must be replaced with a canonical form. |
+| `manifest_sha256` | [import-media-combination.mjs](../scripts/import-media-combination.mjs) | Now only an immutability check for re-imports: SHA-256 of the normalized v2 manifest the import stores. Browsers no longer verify it. |
+| Google Drive per-IP throttling | 2026-12-02 test | After about 50 media requests from one IP in a short time, Drive answered `alt=media` with 403 and an HTML "automated queries" page while metadata still worked. Participants behind one NAT (a lab or campus network) could hit this. The worker reports it as `RATE_LIMITED`. Load-test before the real study. |
 | `POST /api/study/attempts/:id/video-complete` | [route.ts](../src/app/api/study/attempts/%5Bid%5D/video-complete/route.ts) | Confirms the server moved the attempt to `post_study`. Missing from TD §13. |
 | Sign-in route | `src/app/sign-in/[[...sign-in]]` | Catch-all route required by Clerk's `<SignIn />`. |
 | `/privacy` public route | [proxy.ts:7](../src/proxy.ts#L7) | Allowlisted, but no page exists. |
@@ -212,15 +214,15 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 
 | Level | Planned (TD §15) | Present |
 | --- | --- | --- |
-| Unit | Policy, roles, validation, queue | Done: 9 files in `tests/unit/`, including the assignment selector. |
+| Unit | Policy, roles, validation, queue | Done: 14 files in `tests/unit/`, including the assignment selector, media sources, the package descriptor and the download worker. |
 | PostgreSQL integration | Last slot, duplicate start, expiry vs start, completion vs invalidation, purge vs insert, stale control, post-study preservation, quota reduction | Partial: 2 tests in [database-races.test.mjs](../tests/integration/database-races.test.mjs) (quota/duplicate reservation; completion vs invalidation). They have **not been run** against an isolated database. |
-| Browser E2E | Invited/uninvited, cloud and ZIP playback, lifecycle violations, account change | Partial: 2 demo-mode tests in [study-flow.spec.ts](../tests/e2e/study-flow.spec.ts). No authenticated or real-media run. |
+| Browser E2E | Invited/uninvited, cloud and local-package playback, lifecycle violations, account change | Partial: 3 demo-mode tests in [study-flow.spec.ts](../tests/e2e/study-flow.spec.ts), including a real local-package download and restore. No authenticated or real-media run. |
 
 ## 9. Documents that need correction
 
 - **Technical design implementation snapshot:** it lists OPFS and IndexedDB as done, which is accurate. It should also note that worker extraction, BroadcastChannel, and idempotency records are not implemented.
 - **Technical design §13:** add `video-complete`.
-- **Technical design §14:** mark the batch, ZIP, and poll settings as code constants or not implemented.
+- **Technical design §8 and §14:** replace the ZIP download/import design with the local package download (see the media package contract), and mark the batch and poll settings as code constants or not implemented.
 - **Specification R-02:** record that the code currently retains and exports reason codes, pending approval.
 
 The Clerk status in `note/config.md` was corrected on 2026-12-01. `note/vercel-deployment.md` was removed on 2026-12-02; `note/config.md` now holds its resource identifiers.

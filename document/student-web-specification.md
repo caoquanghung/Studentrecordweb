@@ -1,10 +1,10 @@
 # Student Web — Requirements and Study Protocol Specification
 
-Version: 1.3 — Implemented baseline for owner review  
-Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement; retry grace, C-12 revised)  
+Version: 1.4 — Implemented baseline for owner review  
+Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement; retry grace, C-12 revised. 1.4: the local package is downloaded once into browser storage instead of ZIP download/import, C-15 and C-16 revised; media package contract v2)  
 Status: Runnable implementation baseline; protocol, consent and production integrations still require owner/institutional review.
 
-Implementation companion: [Student Web technical design](student-web-technical-design.md), covering Record Web reuse, stack, database locking, playback, ZIP/OPFS preparation, telemetry synchronization, purge, configuration and verification.
+Implementation companion: [Student Web technical design](student-web-technical-design.md), covering Record Web reuse, stack, database locking, playback, local package (OPFS) preparation, telemetry synchronization, purge, configuration and verification.
 
 Implementation location: the `studentweb` application in this repository now covers the initial workflow and administrator scope. “Proposed” protocol labels remain proposals even when code exists; implementation does not itself approve a research procedure. The production assignment algorithm, processed media/manifest ingestion, final consent/contact/retention text, deployment credentials and real-database race qualification remain explicit gates before data collection.
 
@@ -46,8 +46,8 @@ Labels used throughout:
 | C-12 | A retry uses the same combination and reservation while the reservation deadline has not elapsed. Each invalid attempt moves that deadline to min(deadline + 10 minutes, invalidation time + 30 minutes), at most 3 times per assignment; both values are configurable. *(Revised 2026-12-02 by the owner; previously the original deadline only.)* |
 | C-13 | Lecture playback is sequential, at 1× speed, with no participant pause, seek, skip, or speed controls. |
 | C-14 | Post-study is available only after all assigned videos have been watched in a valid attempt. |
-| C-15 | Streaming downloads video progressively from cloud storage. ZIP is an alternative that downloads all required resources first and plays them locally through the website. |
-| C-16 | ZIP is also available when Internet service is good; it is not restricted to failed speed checks. |
+| C-15 | Streaming downloads video progressively from cloud storage. The local package is an alternative that downloads all required videos once into the browser's own storage and plays them from there through the website. *(Revised 2026-12-02 by the owner; previously a ZIP file downloaded to disk and imported.)* |
+| C-16 | The local package is also available when Internet service is good; it is not restricted to failed speed checks. |
 | C-17 | Participation is not restricted to people aged 18 or older. Draft the forms and consent for review. |
 | C-18 | Initial admin features: invite email addresses, manage combinations, monitor assigned/in-progress/completed participants, inspect answers and telemetry, and export CSV/JSON. |
 | C-19 | Multiple independent studies, rewards/QR, payment recording, thank-you emails, and advanced playlist editing can be delivered later. |
@@ -56,7 +56,7 @@ Labels used throughout:
 
 ### 3.1 Initial delivery
 
-The initial application includes Clerk authentication, server-side admin/student authorization, invitation access, study information, consent, pre-study, atomic reservation, preparation checks, cloud and ZIP playback, strict attempt handling, telemetry synchronization, post-study, completion, and the admin features in C-18.
+The initial application includes Clerk authentication, server-side admin/student authorization, invitation access, study information, consent, pre-study, atomic reservation, preparation checks, cloud and local-package playback, strict attempt handling, telemetry synchronization, post-study, completion, and the admin features in C-18.
 
 There must be a visible and documented development integration for supplying example combinations and exercising the placeholder selector. Example data is not a production assignment algorithm.
 
@@ -91,8 +91,8 @@ There must be a visible and documented development integration for supplying exa
 4. Participant agrees and completes pre-study. Save the versioned submission before requesting assignment.
 5. Assignment runs and atomically holds one combination slot. Show the playlist duration and reservation countdown.
 6. Participant may leave and return before Start Study. The countdown continues; opening the website does not extend it.
-7. Participant selects cloud streaming or ZIP preparation. All file pickers, downloads, package validation, sound checks, and readiness checks happen before starting.
-8. If streaming readiness fails, offer ZIP or return later. ZIP requires local media readiness and a working server connection, rather than streaming-level download throughput.
+7. Participant selects cloud streaming or the local package (a one-time download into browser storage). All downloads, package validation, sound checks, and readiness checks happen before starting.
+8. If streaming readiness fails, offer the local package or return later. The local package requires enough browser storage and a working server connection, rather than streaming-level download throughput.
 9. Participant reads the strict participation rules, confirms readiness, and presses Start Study. The server authorizes one active attempt and the browser enters the required study view.
 10. Videos play automatically in order at 1× without participant playback controls. Capture viewing telemetry.
 11. After verified complete viewing, display post-study. The strict period remains active while the participant answers.
@@ -140,14 +140,14 @@ reservationExpiresAt = assignedAt + reservationDurationSeconds
 
 Read the duration from one validated server configuration source, for example `STUDY_RESERVATION_DURATION_SECONDS`, rather than embedding 30-minute literals throughout UI and API code. Validate a positive integer and store the effective duration/configuration version with each assignment. Send the server timestamp and actual expiry to the client for the countdown.
 
-**Proposed:** configuration changes apply to new reservations. Existing reservations retain their stored deadline unless an explicit audited admin operation changes it. Refreshing, downloading a ZIP, importing a ZIP, revisiting the page, or retrying must not silently reset the original deadline.
+**Proposed:** configuration changes apply to new reservations. Existing reservations retain their stored deadline unless an explicit audited admin operation changes it. Refreshing, downloading the local package, revisiting the page, or retrying must not silently reset the original deadline.
 
 ### 6.2 Deadline behavior
 
 | Situation | Behavior | Status |
 | --- | --- | --- |
 | Assigned, not started, deadline has passed | Release slot; preserve pre-study; rerun algorithm on the next assignment request. | Confirmed |
-| Preparing ZIP or cloud playback, deadline has passed | Preparation does not count as starting. Refuse Start Study and require assignment again. Revalidate any local package against the new assignment. | Derived from C-06 |
+| Preparing a local package or cloud playback, deadline has passed | Preparation does not count as starting. Refuse Start Study and require assignment again. Revalidate any local package against the new assignment. | Derived from C-06 |
 | Invalid attempt | Move the deadline to min(deadline + 10 minutes, now + 30 minutes), at most 3 times per assignment (C-12). | Confirmed (revised 2026-12-02) |
 | Invalid attempt, (extended) deadline is still in the future | Retain the slot and combination. Retry the whole combination with a new attempt. | Confirmed |
 | Invalid attempt, (extended) deadline has passed | Release the slot; preserve questionnaires; require assignment again. | Proposed interpretation for review |
@@ -204,7 +204,7 @@ After expiry, a fresh algorithm decision may return the same or a different comb
 
 ### 7.1 Combination metadata
 
-Each combination has an ID, title, enabled state, target quota, immutable content version, ordered video references, declared durations, and cloud media references. Include resource identity, byte size where known, MIME/codec metadata, and checksums/package version for ZIP validation.
+Each combination has an ID, title, enabled state, target quota, immutable content version, ordered video references, declared durations, and cloud media references. Include resource identity, byte size where known, MIME/codec metadata, and checksums/package version for local package validation. The interface with the media module is the [media package contract](media-package-contract.md).
 
 Pin an assignment to its content version. Changing a playlist for future assignments must not change videos in an existing attempt. The initial admin UI may enable/disable combinations and edit quota, with metadata supplied by a validated seed/import/API; full video upload/reordering authoring is deferred.
 
@@ -214,18 +214,18 @@ Pin an assignment to its content version. Changing a playlist for future assignm
 - **Proposed:** use a browser-compatible media delivery path with appropriate range access. Adaptive streaming/transcoding is not mandated for the first delivery; evaluate against the actual processed assets.
 - Test throughput against representative media delivery, avoiding cached responses as a substitute for current network measurement.
 - **Proposed:** configure the streaming readiness threshold from the selected assets' bitrate plus an approved margin, or a study-level override. The Mbps threshold, test duration, sample size, result lifetime, and startup buffer threshold remain configurable values to calibrate with real assets.
-- A failed check blocks cloud Start Study, but does not prevent ZIP preparation or assignment itself.
+- A failed check blocks cloud Start Study, but does not prevent local package preparation or assignment itself.
 - Validate codec support, first-media readiness, remaining playlist availability, and server connectivity before starting. A short speed test cannot guarantee uninterrupted future playback.
 
-### 7.3 ZIP/local media
+### 7.3 Local package (download to browser storage)
 
-- Offer Download ZIP and Import ZIP for the assigned content before the strict period. Downloading a ZIP may take place outside the study page while the reservation countdown continues.
-- All study playback still occurs inside Student Web. Playing files in a desktop player does not count.
-- **Proposed:** extract and validate locally, without uploading the entire package back to the server. Keep memory/storage usage bounded and report unsupported files or insufficient storage before Start Study.
-- **Proposed package contract:** a versioned manifest identifies combination ID/version and ordered resources, each with a relative path, content hash, and expected byte size. Generation remains an integration with the future processing pipeline; provide a documented fixture package for development.
-- Validate expected identity, completeness, integrity, supported codec, archive limits, and safe file paths. Reject wrong-combination, stale, damaged, or incomplete packages.
-- Materialize and validate all required playback resources before starting; do not allow a file picker mid-attempt.
-- ZIP playback requires an online authenticated website connection for authorization, liveness, telemetry, and completion. It does not require sufficient bandwidth to stream the lecture video. Fully offline participation is deferred.
+- Offer a one-time download of the assigned videos into the browser's own storage (the origin private file system) before the strict period. The download runs on the study page while the reservation countdown continues and never extends the reservation. *(Revised 2026-12-02: replaces Download ZIP and Import ZIP.)*
+- All study playback still occurs inside Student Web. The stored files are not offered to a desktop player, and playing files elsewhere does not count.
+- An interrupted download resumes from the last verified part. A verified package survives page reloads and invalid attempts in the same browser, and is deleted after completion.
+- **Proposed package contract:** see the [media package contract](media-package-contract.md). A versioned descriptor identifies the combination ID and version and the ordered videos, each with its exact byte size and chunked SHA-256 digests. The media module supplies storage references; Student Web computes the integrity data when it imports a content version.
+- Validate identity, completeness, integrity, supported codec, size limits, and duration. Reject wrong-combination, stale, damaged, or incomplete packages. Keep memory usage bounded and report unsupported files or insufficient storage before Start Study.
+- Materialize and validate all required playback resources before starting; nothing is downloaded or selected mid-attempt.
+- Local-package playback requires an online authenticated website connection for authorization, liveness, telemetry, and completion. It does not require sufficient bandwidth to stream the lecture video. Fully offline participation is deferred.
 - Both source modes follow identical viewing, focus, invalidation, and completion rules. Record the source mode for analysis.
 
 ### 7.4 Player conditions
@@ -302,7 +302,7 @@ The owner's instruction explicitly preserves post-study answers. Therefore, an i
 | Synchronization | Event IDs, sequence numbers, acknowledgment status, retry counters and failures linked to the attempt. | Purge attempt-specific detailed telemetry on invalidation. |
 | Reservation operations | Assignment, deadline, state transitions, selector version, quota changes. | Preserve minimum records needed for current ownership and state consistency. |
 
-Useful derived metrics for valid completed attempts include valid viewing duration, visible/focused viewing duration, buffering duration, form completion times, and cloud-versus-ZIP source. Report focus/visibility metrics as behavioral proxies, not measured learning or guaranteed attention.
+Useful derived metrics for valid completed attempts include valid viewing duration, visible/focused viewing duration, buffering duration, form completion times, and cloud-versus-local-package source. Report focus/visibility metrics as behavioral proxies, not measured learning or guaranteed attention.
 
 **Proposed collection mechanics:** event-driven records plus configurable playback checkpoints, durable local queue where available, batch transmission, unique event IDs, per-attempt sequence numbers, client timestamps/monotonic durations, and server receipt timestamps. Calibrate frequency rather than logging on every animation frame.
 
@@ -426,9 +426,9 @@ Initial Start Study produces Watching. A retry creates a new attempt; Invalid ne
 | A-04 | Duplicate assignment/start requests do not create additional slots or active attempts. A second tab cannot advance another valid run concurrently. |
 | A-05 | With a 30-minute reservation, starting at the exact expiry is refused using server time; a fresh request reruns assignment without repeating pre-study. |
 | A-06 | Changing reservation configuration affects new reservations and displayed countdowns without editing multiple code paths. Existing deadlines follow Section 6.1. |
-| A-07 | ZIP download/import finishes after expiry: old assignment cannot start. A package for a different reassigned combination is rejected. |
-| A-08 | Streaming readiness fails: cloud start is blocked; a validated ZIP with adequate server connectivity may still start. Good Internet also allows ZIP. |
-| A-09 | Wrong, damaged, oversized, incomplete, or unsupported ZIP is rejected before strict participation begins. |
+| A-07 | The local package download finishes after expiry: the old assignment cannot start. A package stored for a different combination or content version is not used. |
+| A-08 | Streaming readiness fails: cloud start is blocked; a verified local package with adequate server connectivity may still start. Good Internet also allows the local package. |
+| A-09 | A wrong, damaged, oversized, incomplete, or unsupported local package download is rejected before strict participation begins. |
 | A-10 | User switches tab/minimizes/reloads/exits fullscreen during a strict attempt: invalidate, delete its viewing telemetry/progress, preserve forms, and require all videos again. |
 | A-11 | Browser crashes without an exit callback: liveness timeout invalidates the attempt; partial progress cannot resume. |
 | A-12 | Retry before original expiry retains combination and quota slot; retry does not extend expiry. After expiry, apply release/reassignment policy. |

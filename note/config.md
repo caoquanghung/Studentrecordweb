@@ -14,7 +14,7 @@ This guide describes the existing deployment and the configuration still needed.
 | Build settings | Done | Next.js, Node `24.x`, `npm ci`, `npm run build`, default output directory |
 | Deployment | Done | Git-triggered from `main` on push. Latest: 2026-12-02, commit `336f954` (assignment selector, study runtime fixes, invitation links, search-engine exclusion) |
 | Neon | Done | Separate Free resource `studentweb-db`, connected to Production and Development |
-| Database schema | Done | `0001_initial_study`, `0002_invitation_links` and `0003_retry_grace` (2026-12-02) applied and verified |
+| Database schema | Partial | `0001_initial_study`, `0002_invitation_links` and `0003_retry_grace` (2026-12-02) applied and verified. `0004_media_sources` (branch `feat/local-package-download`) is not applied yet |
 | Application URL variable | Done | `NEXT_PUBLIC_APP_URL=https://studentweb-ruddy.vercel.app` in Production |
 | Test videos | Prepared | Two Record Web composites imported into a disabled playlist with quota `0` |
 | Clerk | Done | Both keys are set in Vercel: the secret key for Production, the publishable key for all environments. The hosted `/sign-in` page renders Clerk. Local `.env.local` also has keys. |
@@ -158,11 +158,30 @@ The current test package is already imported:
 
 Video URLs remain references to Record Web's existing Blob objects. The source database and recording sharing flags were not changed. Student Web does not need a Blob write token to read these current media URLs, and no Record Web database/storage credentials should be deployed with Student Web.
 
-The playlist remains disabled while assignment is deferred. Raising its quota or enabling it alone will not bypass the assignment placeholder. Browser decoding, strict playback and ZIP end-to-end verification still need a valid authenticated test flow.
+The playlist remains disabled while assignment is deferred. Raising its quota or enabling it alone will not bypass the assignment placeholder. Browser decoding, strict playback and local-package end-to-end verification still need a valid authenticated test flow.
 
 When adding more test content, see [the import helper](../scripts/import-recordweb-test-combination.mjs). It verifies selected recordings without writing by default; `--apply` imports a disabled immutable package into Student Web. It supports up to five videos, each at most 32 MiB, for smoke tests.
 
-For real study content, provide immutable combination versions, ordered video metadata, accurate durations/sizes, a ZIP manifest and its integrity data through the future processing pipeline. Keep the source videos available for as long as their assigned content versions are in use.
+For real study content, the media module delivers a manifest following the [media package contract](../document/media-package-contract.md). Videos on Google Drive must be shared as "Anyone with the link → Viewer". Import each content version with:
+
+```bash
+# Dry run: downloads and verifies every video, writes nothing.
+node --env-file=.env.local scripts/import-media-combination.mjs --manifest <manifest.json> --key-file ~/.studentweb-drive-key
+# Write (the script prints the target database first; check it):
+node --env-file=.env.local scripts/import-media-combination.mjs --manifest <manifest.json> --key-file ~/.studentweb-drive-key --apply
+```
+
+`.env.local` points at production. Use another env file to target a Neon branch. The script needs migration `0004_media_sources` on the target. New combinations are created disabled with quota `0`. A version that already exists with different content is refused; publish a new `contentVersion` instead. Keep the source videos available for as long as their assigned content versions are in use.
+
+### Google Drive API key
+
+Drive videos are delivered through `https://www.googleapis.com/drive/v3/files/{fileId}?alt=media&key=…`. The key reaches the browser, so it must be restricted:
+
+1. In Google Cloud Console, enable the Google Drive API for the project.
+2. Under **Credentials**, set the key's **Application restrictions** to *Websites* with `https://studentweb-ruddy.vercel.app/*` (plus `http://localhost:*/*` for local tests). Set its **API restrictions** to Google Drive API only.
+3. Set `GOOGLE_DRIVE_API_KEY` on Vercel Production (`vercel env add GOOGLE_DRIVE_API_KEY production --sensitive`) and redeploy. Locally, keep the key in a file outside the repository (for example `~/.studentweb-drive-key`, mode 600) rather than in tracked files.
+
+Without the key, any participant assigned a Drive video gets `MEDIA_NOT_CONFIGURED`, and admins cannot enable such a combination. Known risk (2026-12-02): Google throttled `alt=media` downloads from one IP after about 50 requests in a short time. Load-test with real lectures before the study, especially if participants share one network.
 
 ## 5. Assignment
 
@@ -180,7 +199,7 @@ Do not use `development-stub` as a hosted workaround: production builds reject i
 
 ## 6. Study policy settings
 
-These are implemented defaults in [config.ts](../src/lib/study/config.ts), except the client-visible local package setting in [zip-client.ts](../src/lib/study/zip-client.ts).
+These are implemented defaults in [config.ts](../src/lib/study/config.ts), except the client-visible local package setting in [local-package.ts](../src/lib/study/local-package.ts).
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -201,12 +220,13 @@ These are implemented defaults in [config.ts](../src/lib/study/config.ts), excep
 | `STUDY_MIN_STREAM_MBPS` | `2` | Minimum server-side streaming admission floor |
 | `STUDY_MIN_PLAYBACK_RATIO` | `0.9` | Completion elapsed-time plausibility lower bound |
 | `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` | `4294967296` | OPFS local-package cap: 4 GiB |
+| `GOOGLE_DRIVE_API_KEY` | unset | Builds Drive media URLs (§4); required once any `gdrive` video is used |
 
 The 30-minute reservation is confirmed; remaining thresholds need calibration with actual study media. Connection timeout must exceed heartbeat interval. Playback ratio must be greater than `0` and no greater than `1`.
 
-The existing stored reservation deadline is not extended by a config change, refresh, ZIP download/import or retry. Change the environment setting for future reservations rather than editing the `study_config` table and assuming it drives runtime timing; the current runtime reads these policies from environment variables.
+The existing stored reservation deadline is not extended by a config change, refresh, local package download or retry. Change the environment setting for future reservations rather than editing the `study_config` table and assuming it drives runtime timing; the current runtime reads these policies from environment variables.
 
-The in-memory ZIP fallback is currently a code constant of 256 MiB. It does not increase when the OPFS environment limit increases. `NEXT_PUBLIC_*` changes require a rebuild/redeploy.
+There is no in-memory fallback: the local package needs OPFS with sync access handles (current Chrome, Edge, Firefox, Safari). `NEXT_PUBLIC_*` changes require a rebuild/redeploy.
 
 ## 7. Scheduled cleanup
 
@@ -262,7 +282,7 @@ CLI deployment can upload the current worktree. Git-triggered deployments use th
 
 After changing Vercel environment variables, redeploy. Confirm the deployment is Ready, open the fixed website URL, verify Clerk sign-in, provision the admin and test an invitation. Full assignment/playback/post-study testing remains pending the deferred assignment integration.
 
-Migrations `0001` to `0003` are applied to production. For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
+Migrations `0001` to `0003` are applied to production; `0004_media_sources` is pending (expand-only, safe to apply before deploying the code that uses it). For a future schema change, verify the target, add a new ordered migration, test it on a Neon branch first, and use:
 
 ```bash
 npm run db:status
@@ -290,7 +310,7 @@ Then run `npm run test:db`.
 - [x] Configure and verify the external cleanup scheduler (cron-job.org, every minute).
 - [x] Supply the assignment selector (`least-assigned-v1`, deployed 2026-12-02).
 - [x] Invitation links, verified with real Clerk on a Neon branch and deployed 2026-12-02.
-- [ ] Run authenticated cloud playback and ZIP playback through completion/invalidation.
+- [ ] Run authenticated cloud playback and local-package playback through completion/invalidation.
 - [ ] Approve final study forms/media and calibrate thresholds before data collection.
 
 For an enabled test run, first add an isolated database to Preview or test locally against a Neon branch; never run race tests against production.

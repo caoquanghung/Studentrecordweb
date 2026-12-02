@@ -247,6 +247,8 @@ The server checks declared ordering, durations, plausible elapsed time and compl
 
 ## 8. ZIP preparation with bounded memory
 
+> **Superseded 2026-12-02 (spec v1.4):** ZIP download and import were replaced by a one-time download into browser storage. The current design is the [media package contract](media-package-contract.md) §C–D; the sections below describe the retired ZIP flow.
+
 ### 8.1 Download
 
 Adapt Record Web's streamed download flow: obtain an authorized manifest, fetch each required processed resource, and stream `client-zip` output into a File System Access writable opened from a user gesture. Include the exact package manifest. A later pipeline can supply a prebuilt ZIP URL through the same package descriptor.

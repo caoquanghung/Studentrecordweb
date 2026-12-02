@@ -1,8 +1,8 @@
 # Student Web — Business Rules (as implemented)
 
-As of: 2026-12-02, `main` at commit `336f954` (spec v1.3), deployed to production.
+As of: 2026-12-02, branch `feat/local-package-download` (spec v1.4). Production runs `main`, which still has the ZIP flow until this branch is merged.
 
-This file lists the rules the code enforces today, grouped by workflow stage. It describes **current behavior**, not the target. The product source of truth is the [specification v1.2](student-web-specification.md). Where the code deviates from it or a rule is still missing, see [implementation-status.md](implementation-status.md).
+This file lists the rules the code enforces today, grouped by workflow stage. It describes **current behavior**, not the target. The product source of truth is the [specification v1.4](student-web-specification.md). The media interface is the [media package contract](media-package-contract.md). Where the code deviates from it or a rule is still missing, see [implementation-status.md](implementation-status.md).
 
 Each rule gives its basis:
 
@@ -84,14 +84,15 @@ Each rule gives its basis:
 
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
-| BR-6.1 | Before Start, the participant chooses a source: **cloud streaming** or a **local package** (ZIP). Both are always offered, even on a good connection. A failed streaming check never blocks the local package. | C-15, C-16 | Client/Server |
+| BR-6.1 | Before Start, the participant chooses a source: **cloud streaming** or a **local package** (the videos downloaded once into browser storage; source mode `zip` in data). Both are always offered, even on a good connection. A failed streaming check never blocks the local package. | C-15, C-16 (revised 2026-12-02) | Client/Server |
 | BR-6.2 | Streaming readiness passes only when all of these hold:<br>• the browser can play every video's `mimeType` (exact codecs if the MIME type includes them)<br>• ≥ 64 KiB of the first video is downloaded<br>• measured throughput ≥ max(`STUDY_MIN_STREAM_MBPS` (2), highest video bitrate × `STUDY_STREAM_BITRATE_MARGIN` (1.5))<br>• every later video answers a range request | Spec §7.2; thresholds Proposed/Default | Client measures; server rechecks the evidence |
-| BR-6.3 | Local package readiness passes when the package ID and video count match the assignment. On the client, every file has also passed safe-path, size, `sha256-chunks-v1` digest and decode/duration checks; duration may differ by at most max(2 s, 2 %). | Spec §7.3 | Client verifies; server checks the evidence |
-| BR-6.4 | A local package is either imported from a ZIP or prepared directly (videos streamed into browser storage). Direct preparation requires Chrome or Edge. Other browsers can only use the 256 MiB in-memory fallback. | Default | Client |
-| BR-6.5 | A verified local package survives page reloads and invalid attempts in the same browser. It is deleted after completion. | Default | Client |
+| BR-6.3 | Local package readiness passes when the package ID and video count match the assignment. On the client, every file has also passed the exact-size check, every `sha256-chunks-v1` chunk digest (checked while downloading) and the decode/duration check; duration may differ by at most max(2 s, 2 %). A response that is not the expected video type (for example Drive's HTML sign-in page) is rejected. A playlist whose videos lack exact sizes or chunk digests has no local package (`PACKAGE_UNAVAILABLE`); streaming remains available. | Spec §7.3, contract §C–D | Client verifies; server checks the evidence |
+| BR-6.4 | The local package is downloaded on the preparation page, one video at a time, by a worker that writes to OPFS through sync access handles (current Chrome, Edge, Firefox and Safari); memory use is bounded by one chunk. An interrupted download keeps verified chunks and resumes with an HTTP range request: network errors are retried automatically up to 5 times per video with backoff, a failed chunk digest once; storage throttling (HTTP 429, or Drive's 403 quota or "automated queries" responses) stops with advice to wait or use streaming. The package must fit `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` and the browser's free storage. There is no ZIP download, ZIP import, or in-memory fallback. | Default; contract §D | Client |
+| BR-6.5 | A verified local package survives page reloads and invalid attempts in the same browser and is reused, never downloaded again: a package recorded as complete is restored after a size check; if every file is still stored but the record is missing, Preparation re-verifies the chunk digests on disk automatically, without network requests. Only one package is kept: starting a download deletes packages of other participants or content versions. It is deleted after completion. Streaming does not fill the local package. | Default | Client |
 | BR-6.6 | Readiness evidence expires after `STUDY_READINESS_TTL_SECONDS` (120 s). It is renewed automatically when the participant presses Start. | Default | Server + client |
 | BR-6.7 | An audio test and an explicit confirmation are required before moving on to the study screen. | Proposed (§7.4) | Client |
-| BR-6.8 | Downloading a ZIP or preparing a package does not extend the reservation (BR-5.8). | C-06 | Server |
+| BR-6.8 | Downloading the local package does not extend the reservation (BR-5.8). | C-06 | Server |
+| BR-6.9 | Video URLs are built by the server from the stored source: `url` videos use their stored URL; `gdrive` videos use the Drive API download URL with `GOOGLE_DRIVE_API_KEY`. If any video of an assigned, not yet completed playlist has no buildable URL, status and package requests fail closed with `MEDIA_NOT_CONFIGURED`, and such a combination cannot be enabled. | Default; contract §C | Server |
 
 ## 7. Starting an attempt
 
@@ -179,7 +180,7 @@ Each rule gives its basis:
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
 | BR-15.1 | Admins can create combinations with a title (≤ 180 characters), a description (≤ 1000) and a non-negative quota. New combinations are **disabled** placeholders with no videos. | Spec §7.1, R-09 | Server |
-| BR-15.2 | A combination with no videos in its current version cannot be enabled (`COMBINATION_NOT_READY`). Videos and manifests come only from the import script or the future pipeline; there is no upload UI. | Spec §7.1 | Server |
+| BR-15.2 | A combination with no videos in its current version cannot be enabled (`COMBINATION_NOT_READY`). Videos come only from [import-media-combination.mjs](../scripts/import-media-combination.mjs) (media package contract §B) or the older Record Web test import; there is no upload UI. | Spec §7.1 | Server |
 | BR-15.3 | A quota cannot go below `completed + held` (`QUOTA_BELOW_CURRENT_USAGE`). This check counts every `active` assignment regardless of lease. | Proposed (§6.3) | Server |
 | BR-15.4 | Disabling a combination stops new assignments without changing the content of existing ones. Assignments are pinned to a content version. | Spec §7.1 | Server |
 | BR-15.5 | Invitations, combination changes and exports are written to the admin audit log. | Spec §11.3 | Server |
@@ -208,6 +209,7 @@ Set by environment variable. Defaults are in [config.ts](../src/lib/study/config
 | `STUDY_MIN_PLAYBACK_RATIO` | 0.9 | BR-13.1 |
 | `STUDY_ASSIGNMENT_MODE` | `development-stub` (production requires `configured`) | BR-5.4, BR-5.11 |
 | `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` | 4 GiB | BR-6.4 |
+| `GOOGLE_DRIVE_API_KEY` | unset (required once any `gdrive` video is used) | BR-6.9 |
 
 Thresholds other than the 30-minute reservation still need calibration with real study media.
 

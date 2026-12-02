@@ -2,7 +2,7 @@
 
 This file is the persistent memory for agents working on **Student Web**. It records the current phase, decisions, environment state, known gotchas, and next steps. The spec-versus-code matrix lives in [document/implementation-status.md](document/implementation-status.md). Keep this file short and link to that matrix rather than copying it.
 
-Last updated: 2026-12-01.
+Last updated: 2026-12-02 (local package and media contract v2 on branch `feat/local-package-download`).
 
 ---
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-01.
 
 - **Purpose:** participant and administrator website for a remote HCI user study. Invited participants watch an assigned playlist ("combination") of recorded lectures and answer pre-study and post-study questionnaires, while the site collects telemetry.
 - **Sibling project:** `../recordweb` is the teacher recording app. It is an independent git repository, with its own Vercel project and database. Student Web only reads processed media through versioned metadata and never depends on Record Web tables.
-- **Stack:** Next.js 16.4.5 (App Router; read `node_modules/next/dist/docs/` before writing code), React 19.3, TypeScript, Clerk 7.9, Neon PostgreSQL through `@neondatabase/serverless` (HTTP driver), `idb-keyval`, `client-zip`, and `@zip.js/zip.js`. Styling uses vanilla CSS and CSS Modules.
+- **Stack:** Next.js 16.4.5 (App Router; read `node_modules/next/dist/docs/` before writing code), React 19.3, TypeScript, Clerk 7.9, Neon PostgreSQL through `@neondatabase/serverless` (HTTP driver), and `idb-keyval`. The ZIP libraries were removed with the ZIP flow. Styling uses vanilla CSS and CSS Modules.
 - **Repository:** GitHub `caoquanghung/Studentrecordweb` (**public**: never commit secrets), branch `main`. Every `.env*` file is git-ignored, including `.env.example` (untracked since 2026-12-01). The variable list lives in `note/config.md` §3.
 - **Hosting:** Vercel project `studentweb` (team `coannoacs-projects`, Hobby plan) at <https://studentweb-ruddy.vercel.app>, backed by the Neon database `studentweb-db`.
 - **Languages:** English for code, comments, tests, and documents. Participant- and admin-facing UI copy is Vietnamese.
@@ -41,11 +41,11 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 ## 3. Key Invariants & Decisions
 
 1. **Concurrency in the database:** quota, start, invalidation, purge, and completion are PostgreSQL functions in [database/migrations/0001_initial_study.sql](database/migrations/0001_initial_study.sql), each invoked by one query. Never replace them with process-local locks. Never hold a transaction open while waiting for a participant.
-2. **Reservations are persisted state:** the 30-minute reservation (`STUDY_RESERVATION_DURATION_SECONDS=1800`) is a deadline to *start*. Refreshing, preparing a ZIP, or retrying never extends it. A valid run that started before the deadline may finish after it.
+2. **Reservations are persisted state:** the 30-minute reservation (`STUDY_RESERVATION_DURATION_SECONDS=1800`) is a deadline to *start*. Refreshing, downloading the local package, or retrying never extends it. A valid run that started before the deadline may finish after it.
 3. **Strict period:** it runs from Start Study through successful post-study submission. Any interruption invalidates the attempt, deletes its viewing telemetry, and requires a full replay. Consent, pre-study, and saved post-study answers are preserved.
 4. **Stale writes:** late events for an invalid attempt are rejected and can never recreate purged telemetry.
 5. **Fail closed:** production requires Clerk, the database, and `STUDY_ASSIGNMENT_MODE=configured`. The development stub is rejected in production builds.
-6. **Media placement:** large media never goes through PostgreSQL or JSON bodies. ZIP import is local only, using OPFS or a 256 MiB Blob fallback.
+6. **Media placement:** large media never goes through PostgreSQL or JSON bodies. The media module hands over a manifest per [document/media-package-contract.md](document/media-package-contract.md) (owner-agreed 2026-12-02). The DB stores provider plus Drive file ID or URL, never a keyed URL; the server builds Drive URLs with `GOOGLE_DRIVE_API_KEY`. The local package is a one-time download into OPFS by `public/workers/package-download.js` (no ZIP, no Blob fallback; C-15 and C-16 revised, spec v1.4).
 7. **Assignment algorithm (owner decision 2026-12-01):** `least-assigned-v1` picks the eligible combination with the fewest completed + held runs (ties: fewer completed, then lowest ID). It lives behind the `CombinationSelector` interface in [src/lib/study/assignment-selector.ts](src/lib/study/assignment-selector.ts); `requestAssignment` only gathers snapshots and reserves, with up to 10 re-selection rounds. Swap algorithms there, never inside the quota SQL. Balancing is best effort under concurrency; quota is exact. Selectors must not copy pre-study answers into `selector_metadata`.
 8. **Admin provisioning:** an admin is identified by a signed Clerk claim `appRole: "admin"` or by `app_users.role = 'admin'`. There is no public admin signup. Admins opening `/` are redirected to `/admin`; `/?preview=participant` shows the participant view.
 9. **Migrations:** `0001_initial_study` is applied to the hosted database and must not be edited. Add new ordered migrations, and never auto-migrate an unknown database.
@@ -64,35 +64,36 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 
 ## 5. Current State & Progress
 
-- [x] Participant lifecycle: invitation gate, consent, pre-study, atomic reservation, cloud and ZIP readiness, strict fullscreen playback, heartbeat/lease, invalidation with purge, post-study, and idempotent completion.
+- [x] Participant lifecycle: invitation gate, consent, pre-study, atomic reservation, cloud and local-package readiness, strict fullscreen playback, heartbeat/lease, invalidation with purge, post-study, and idempotent completion.
 - [x] Admin: invitations, combinations and quota, participant list and detail, CSV/JSON export, audit log.
 - [x] Deployment, database migration, and test-content import script.
 - [x] Unit tests (9 files, 36 tests, passing 2026-12-01) and 2 demo-mode E2E tests (last recorded run).
 - [x] Assignment selector interface and the owner's `least-assigned-v1` algorithm (deployed 2026-12-02).
 - [ ] Post-study draft autosave and reuse after a retry.
-- [ ] ZIP extraction in a worker; prepared package that survives reload; OPFS cleanup.
+- [x] Local package: worker download into OPFS with resume and per-chunk verification, restore after reload, cleanup (branch `feat/local-package-download`, not merged; migration 0004 not applied to production).
 - [ ] Consent Decline action; assent and guardian flow (awaiting owner R-05).
 - [ ] Questionnaire fields aligned with Appendices B/C.
 - [ ] Admin: resend/revoke, consent visibility, pagination, identity export.
 - [ ] Database race tests run against an isolated database (only 2 of the planned scenarios exist).
-- [ ] Authenticated end-to-end cloud and ZIP runs on real media.
+- [ ] Authenticated end-to-end cloud and local-package runs on real media; Drive load test with a real lecture over 100 MB.
 
 Full detail: [document/implementation-status.md](document/implementation-status.md).
 
 ## 6. Known Gotchas
 
-- **Manifest digest:** `manifest_sha256` is SHA-256 over `JSON.stringify(manifest, null, 2)` with a fixed key order. Browser-built ZIPs validate only because they reproduce that order. Any new package generator must match it.
+- **Drive throttling (2026-12-02):** after about 50 `alt=media` requests from one IP, Google returned 403 with an HTML "automated queries" page while metadata still worked. A private Drive file returns 200 with an HTML sign-in page. Browsers cannot read Drive's `Content-Range`. `drive.usercontent.google.com` is blocked (403) for cross-site browser requests. Drive exposes MD5 but no SHA-256.
+- **`storage.persist()` in Firefox** prompts the user and settles only after they answer; never await it before work starts.
+- **Playwright WebKit** does not run on this macOS 14 machine (`Unknown setting: PushAPIEnabled`), so Safari behavior is unverified. Firefox and Chromium are installed for Playwright.
 - **`study_config` columns:** the timing and assignment-mode columns are unused at runtime; environment variables govern them. Only the consent and form version columns are read.
 - **Idempotency keys:** the `idempotency_keys` table exists but is unused, and client `idempotencyKey` fields are ignored. Duplicate safety comes from state checks.
 - **Failed invitation delivery:** an invitation in `send_failed` cannot bootstrap, even though the email is authorized.
-- **Prepared ZIP is per tab:** it lives in a module variable, so a reload requires importing the ZIP again.
 - **Invalidation reasons are retained:** they are stored and exported (for example `page-hidden`, `window-blurred`). Retention is still owner review item R-02.
 - **Demo E2E vs `.env.local`:** since `.env.local` gained Clerk keys, `npm run test:e2e` hangs (the dev server goes through Clerk instead of demo mode). Empty values in `process.env` win over `.env.local`, so run demo mode with `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY= CLERK_SECRET_KEY= DATABASE_URL=`; the Playwright config does not do this yet.
 - **Local runs hit production:** `.env.local` points at the production database and does not set `STUDY_ASSIGNMENT_MODE`, so a plain `npm run dev` writes real data and uses the development stub selector. Use a Neon branch and `STUDY_ASSIGNMENT_MODE=configured` for realistic tests.
 - **Hot path identity:** heartbeat and telemetry routes use `runSessionApi` / `getSessionContext` (session only). Do not move them back to `runApi`: that path calls Clerk `users.getUser` and writes `app_users`/`invitations`/`participants` on every request, which risks Clerk rate limits with many concurrent participants.
 - **Readiness TTL:** server readiness evidence lasts 120 s; `StudyRuntime.start()` refreshes it after entering fullscreen. Demo mode ignores the TTL, so demo runs cannot reveal TTL regressions.
 - **Testing unload in demo E2E:** demo identity comes from the `x-studentweb-demo-email` header that Playwright injects; `keepalive` requests sent while a page unloads do not carry it (and Playwright does not report them). Test unload invalidation with the default `student.demo@example.com` identity.
-- **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `chunk-digest.js` and its parity unit test).
+- **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `package-download.js`, tested in Node with an in-memory file system).
 - **Demo fixture durations:** the demo videos (MDN `flower.mp4`) are 5.055 s long, so fixtures declare 5 s. With the viewing coverage check, declared durations must match the media or completion fails.
 - **Invitation links verified (2026-12-02):** manual end-to-end test with real Clerk on the Neon branch `test-invitation-links` (expires 2026-12-09) passed. Production was migrated to 0002 and deployed on 2026-12-02.
 - **Retry grace (2026-12-02):** migration `0003_retry_grace.sql` is applied to production (dry run in a rolled-back transaction first, no Neon-branch test); it was generated from the 0001 function bodies, so any later change to those three functions must start from 0003, not 0001.
