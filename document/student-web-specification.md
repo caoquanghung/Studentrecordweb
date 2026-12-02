@@ -1,7 +1,7 @@
 # Student Web — Requirements and Study Protocol Specification
 
-Version: 1.4 — Implemented baseline for owner review  
-Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement; retry grace, C-12 revised. 1.4: the local package is downloaded once into browser storage instead of ZIP download/import, C-15 and C-16 revised; media package contract v2)  
+Version: 1.5 — Implemented baseline for owner review  
+Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement; retry grace, C-12 revised. 1.4: the local package is downloaded once into browser storage instead of ZIP download/import, C-15 and C-16 revised; media package contract v2. 1.5: counterbalanced combinations generated from the Drive media folder, C-03 and C-05 revised)  
 Status: Runnable implementation baseline; protocol, consent and production integrations still require owner/institutional review.
 
 Implementation companion: [Student Web technical design](student-web-technical-design.md), covering Record Web reuse, stack, database locking, playback, local package (OPFS) preparation, telemetry synchronization, purge, configuration and verification.
@@ -34,9 +34,9 @@ Labels used throughout:
 | --- | --- |
 | C-01 | Participation requires an invitation: an administrator either invites an email address or creates a shareable invitation link, and anyone who opens a valid link may join. Every participant still signs in through Clerk with a verified email. *(Revised 2026-12-02 by the owner; previously email invitations only.)* |
 | C-02 | Participants perform the study remotely on their own laptops. Mobile participation is outside the initial target. |
-| C-03 | A combination is an ordered playlist of lecture recording sessions. Different combinations contain different lecture recordings. |
+| C-03 | A combination is an ordered playlist of lecture recording sessions. Combinations generated as one counterbalanced design contain the **same** recordings in **different orders**: with k recordings, full counterbalancing creates k! combinations, one per ordering. *(Revised 2026-12-02 by the owner; previously different combinations contained different recordings.)* |
 | C-04 | Each participant has one assigned combination at a time and completes one combination for the study. Reassignment is allowed after losing a reservation. |
-| C-05 | Gender, age, background knowledge, and other balancing rules belong to the future assignment algorithm. The reservation service enforces combination quotas. |
+| C-05 | Gender, age, background knowledge, and other balancing rules belong to the future assignment algorithm. The reservation service enforces combination quotas. Order effects are balanced by the counterbalanced design itself: each ordering is one combination with quota ⌈M / k!⌉ for M expected participants. *(Addition 2026-12-02.)* |
 | C-06 | A reservation lasts 30 minutes before starting the study. If it expires without a start, release the slot. The duration must be easy to change. |
 | C-07 | Participants may leave and return before starting. Preserve pre-study answers after reservation expiry and rerun assignment instead of repeating pre-study. |
 | C-08 | The strict participation period starts when the participant presses Start Study and continues through successful post-study submission. |
@@ -205,6 +205,8 @@ After expiry, a fresh algorithm decision may return the same or a different comb
 ### 7.1 Combination metadata
 
 Each combination has an ID, title, enabled state, target quota, immutable content version, ordered video references, declared durations, and cloud media references. Include resource identity, byte size where known, MIME/codec metadata, and checksums/package version for local package validation. The interface with the media module is the [media package contract](media-package-contract.md).
+
+An admin may generate combinations from the Drive media folder as a **full counterbalanced design** (Counterbalanced Measures Design): pick k recordings (2 ≤ k ≤ 5, labelled A, B, … in pick order) and the expected number of participants M; the system creates f(k) = k! enabled combinations, one per ordering in lexicographic order (A→B→C, A→C→B, …), each with quota ⌈M / k!⌉. Generation reads Drive metadata only (size, MD5, duration) and never changes other combinations; disabling them is a manual admin action. 
 
 Pin an assignment to its content version. Changing a playlist for future assignments must not change videos in an existing attempt. The initial admin UI may enable/disable combinations and edit quota, with metadata supplied by a validated seed/import/API; full video upload/reordering authoring is deferred.
 

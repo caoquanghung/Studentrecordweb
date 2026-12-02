@@ -1,8 +1,8 @@
 # Student Web — Implementation Status
 
 Audit date: 2026-12-01  
-Code baseline: branch `feat/local-package-download` (2026-12-02, not yet merged; `main` at `7f3369a` is deployed). First audited at `adcd125` on 2026-12-01 and updated with every change since.  
-Compared against: [specification v1.4](student-web-specification.md), [technical design v0.2](student-web-technical-design.md), [README](../README.md), [configuration notes](../note/config.md).
+Code baseline: branch `feat/counterbalanced-combinations` (2026-12-02, stacked on `feat/local-package-download`, not yet merged; `main` at `7f3369a` is deployed). First audited at `adcd125` on 2026-12-01 and updated with every change since.  
+Compared against: [specification v1.5](student-web-specification.md), [technical design v0.2](student-web-technical-design.md), [README](../README.md), [configuration notes](../note/config.md).
 
 ## 1. Purpose
 
@@ -194,7 +194,8 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 | CSV/JSON export with metadata, formula neutralization, pID only | Spec §11.3 | Partial | [repository.ts:756](../src/lib/study/repository.ts#L756), [export.ts](../src/lib/study/export.ts). Export includes participants, assignments, attempts, forms, telemetry, and combination metadata. Consents and readiness results are **not** exported. |
 | Separate email-mapping export | Spec §11.3 | Missing | The email mapping is only visible in the live admin pages. |
 | Pagination, streamed export, admin polling | TD §12, §14 | Missing | Lists are capped with `LIMIT 500/1000`. Export is one JSON query. The admin page refreshes only manually. |
-| Admin audit log | Spec §11.3 | Done | Invitations, combination changes, exports. |
+| Counterbalanced design generator | Spec §7.1, C-03 (rev.), BR-15.8–15.12 | Done | [CounterbalancePanel.tsx](../src/components/admin/CounterbalancePanel.tsx) lists the Drive media folder, previews k, K = k!, quota ⌈M/K⌉ and every ordering, and creates K enabled combinations through `POST /api/admin/combinations/counterbalanced` in one transaction (migration [0005](../database/migrations/0005_counterbalanced_designs.sql)). Integrity is Drive's whole-file MD5, verified by the download worker. Verified in demo E2E (generate 3 videos → 6 groups, assign, download with MD5). Verified on 2026-12-02 against a real shared Drive folder: `files.list` with the restricted API key returns the folder's videos with size, MD5 and duration for both the local and the production origin, and downloaded bytes match Drive's MD5. The admin UI against that folder is not yet tested end to end. Owner guide: [drive-media-guide.md](drive-media-guide.md). Migration 0005 is applied to the Neon test branch only. |
+| Admin audit log | Spec §11.3 | Done | Invitations, combination changes, exports, design generation. |
 | Admin landing and participant preview | — | **Undocumented** | Admins opening `/` are redirected to `/admin` ([proxy.ts:15](../src/proxy.ts#L15), [StudyFlow.tsx:254](../src/components/study/StudyFlow.tsx#L254)). `/?preview=participant` opens the participant view. Admins bypass the invitation check for their own account but cannot hold an assignment. |
 
 ## 7. Undocumented contracts and configuration
@@ -214,9 +215,9 @@ The pre-study and post-study forms are hard-coded in JSX and in [validation.ts](
 
 | Level | Planned (TD §15) | Present |
 | --- | --- | --- |
-| Unit | Policy, roles, validation, queue | Done: 14 files in `tests/unit/`, including the assignment selector, media sources, the package descriptor and the download worker. |
+| Unit | Policy, roles, validation, queue | Done: 15 files in `tests/unit/`, including the assignment selector, media sources, the package descriptor, the download worker (SHA-256 chunks and MD5) and counterbalancing. |
 | PostgreSQL integration | Last slot, duplicate start, expiry vs start, completion vs invalidation, purge vs insert, stale control, post-study preservation, quota reduction | Partial: 2 tests in [database-races.test.mjs](../tests/integration/database-races.test.mjs) (quota/duplicate reservation; completion vs invalidation). They have **not been run** against an isolated database. |
-| Browser E2E | Invited/uninvited, cloud and local-package playback, lifecycle violations, account change | Partial: 3 demo-mode tests in [study-flow.spec.ts](../tests/e2e/study-flow.spec.ts), including a real local-package download and restore. No authenticated or real-media run. |
+| Browser E2E | Invited/uninvited, cloud and local-package playback, lifecycle violations, account change | Partial: 6 demo-mode tests in [study-flow.spec.ts](../tests/e2e/study-flow.spec.ts): local-package download, restore and reuse, retry after invalidation, and the counterbalanced generator. No authenticated or real-media run. |
 
 ## 9. Documents that need correction
 

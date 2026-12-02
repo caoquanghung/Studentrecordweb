@@ -1,6 +1,6 @@
 # Media package contract (v2)
 
-Status: agreed by the owner on 2026-12-02. This contract is the interface between the media module (which stores the processed lecture videos) and Student Web (which assigns, delivers, and plays them). It replaces the v1 ZIP manifest.
+Status: agreed by the owner on 2026-12-02; counterbalanced generation and MD5 integrity added the same day. This contract is the interface between the media module (which stores the processed lecture videos) and Student Web (which assigns, delivers, and plays them). It replaces the v1 ZIP manifest.
 
 Each item is tagged with its source:
 - **[Confirmed]** is an owner decision.
@@ -65,6 +65,16 @@ These are measured on Google Drive [Measured]:
 3. MP4 files should be **faststart** (the `moov` box before `mdat`) so that streaming can start before the whole file has downloaded. [Default recommendation]
 4. Keep each file under 4 GiB, and the whole package under `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` (default 4 GiB). [Default]
 
+## A2. Media folder (counterbalanced designs)
+
+Generated designs (spec §7.1, BR-15.8–15.12) take their videos from **one Drive folder**, configured as `GOOGLE_DRIVE_MEDIA_FOLDER_ID` on the server.
+
+- The folder must be shared as "Anyone with the link → Viewer". Files inside it inherit that sharing.
+- Add MP4 or WebM files directly to the folder. Subfolders are not scanned.
+- Drive needs a few minutes after an upload to report the duration. The admin list shows such videos as "Drive đang xử lý", and they cannot be picked until then.
+- No manifest is needed. The generator reads each video's ID, name, size, MD5 and duration from Drive, and the file name without its extension becomes the video title.
+- The same Drive file always gets the same `videoId` (a SHA-256-based UUID of `gdrive:<fileId>`) in every group and every design, so analysis can join on it.
+
 ## B. What Student Web stores (import script)
 
 `scripts/import-media-combination.mjs` reads a manifest and validates it. It then **downloads each video once on the server** and computes:
@@ -74,6 +84,8 @@ These are measured on Google Drive [Measured]:
 - `integrity`, using `sha256-chunks-v1` with `chunkSizeBytes = 8 MiB`: the SHA-256 of every consecutive 8 MiB chunk. The last chunk may be shorter. [Default]
 
 Drive exposes no SHA-256 for its files [Measured], so Student Web computes the chunk digests itself. Hashing per chunk lets the browser verify a download as it arrives, and resume from the last verified chunk.
+
+Generated designs store `integrity: { "algorithm": "md5", "md5": "<Drive md5Checksum>" }` instead, so generation needs no download (owner decision 2026-12-02). The trade-off: a corrupted file is detected only at the end and is downloaded again in full.
 
 The import makes no change unless you pass `--apply`. With `--apply` it writes:
 
@@ -133,13 +145,14 @@ Do not use `drive.usercontent.google.com` or `drive.google.com/uc` links. Cross-
         "chunkSizeBytes": 8388608,
         "orderedChunkDigests": ["9f86d0…", "…"]
       }
+      // or, for generated designs: "integrity": { "algorithm": "md5", "md5": "a2b96fae…" }
     }
   ]
 }
 ```
 
 - Videos are sorted by `sequence`.
-- The server returns `409 PACKAGE_UNAVAILABLE` if a video has no `sizeBytes` or no `sha256-chunks-v1` integrity. Streaming still works in that case.
+- The server returns `409 PACKAGE_UNAVAILABLE` if a video has no `sizeBytes` or no valid integrity (`sha256-chunks-v1` or `md5`). Streaming still works in that case.
 - v1 fields (`manifest`, `manifestSha256`, `relativePath`) are gone.
 
 ## D. Browser storage (local package)
@@ -183,6 +196,7 @@ studentweb-packages/
    - Browsers cannot read `Content-Range` from Drive [Measured], so the worker relies on the status, `Content-Length`, and the manifest `sizeBytes`.
 3. **The response is rejected** when its `Content-Type` is not the expected video type (or `application/octet-stream`). This catches Drive's HTML sign-in page.
 4. **Each chunk is hashed as it completes.** On a mismatch the file is truncated back to the start of that chunk. Network errors are retried automatically, resuming each time.
+   - **`md5` videos:** the worker re-hashes the stored bytes, resumes after them, and compares the whole-file MD5 at the end. On a mismatch it deletes the file and downloads it again once.
 5. **After all files**, each file must have exactly `sizeBytes`, decode in a `<video>` element, and report a duration within max(2 s, 2 %).
 
 **Lifetime.**
