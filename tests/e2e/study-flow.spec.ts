@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -47,11 +47,13 @@ test('completes the invited participant flow through an idempotent reserved play
   );
 });
 
-test('gates preparation until a source is ready and keeps ZIP available on a healthy connection', async ({ page }) => {
+/**
+ * The first test creates the server-side demo participant. If a fresh browser-only
+ * fallback is active, prepare the same state through the UI.
+ */
+async function reachPreparation(page: Page) {
   await page.goto('/');
-
-  // The first test creates the server-side demo participant. If a fresh browser-only
-  // fallback is active, prepare the same state through the UI.
+  await expect(page.getByRole('heading', { name: /Chào mừng bạn đến với nghiên cứu|Playlist của bạn đã được giữ chỗ/ })).toBeVisible();
   if (await page.getByRole('heading', { name: 'Chào mừng bạn đến với nghiên cứu' }).isVisible()) {
     await page.getByRole('button', { name: /Đọc thông tin đồng thuận/ }).click();
     for (const checkbox of await page.getByRole('checkbox').all()) await checkbox.check();
@@ -63,6 +65,11 @@ test('gates preparation until a source is ready and keeps ZIP available on a hea
     await page.getByRole('button', { name: 'Lưu và phân bổ playlist' }).click();
     await page.getByRole('button', { name: 'Nhận playlist của tôi' }).click();
   }
+  await expect(page.getByRole('heading', { name: 'Playlist của bạn đã được giữ chỗ' })).toBeVisible();
+}
+
+test('gates preparation until a source is ready and keeps the local package available on a healthy connection', async ({ page }) => {
+  await reachPreparation(page);
 
   const continueLink = page.getByRole('link', { name: /Tiếp tục đến màn hình study/ });
   await expect(continueLink).toHaveAttribute('aria-disabled', 'true');
@@ -82,9 +89,24 @@ test('gates preparation until a source is ready and keeps ZIP available on a hea
   await page.getByLabel('Tôi nghe rõ âm thử ở mức âm lượng phù hợp.').check();
   await expect(continueLink).toHaveAttribute('aria-disabled', 'false');
 
-  await page.getByRole('button', { name: /Phát từ gói ZIP/ }).click();
-  await expect(page.getByRole('button', { name: 'Import và xác minh ZIP' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Tải package ZIP' })).toBeVisible();
+  await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
+  await expect(page.getByRole('button', { name: 'Tải video về trình duyệt' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /ZIP/ })).toHaveCount(0);
   await expect(page.getByText('Có thể dùng ngay cả khi mạng tốt')).toBeVisible();
   await expect(continueLink).toHaveAttribute('aria-disabled', 'true');
+});
+
+test('downloads the playlist into browser storage once and restores it after a reload', async ({ page }) => {
+  // The demo playlist uses the real CC0 MDN video, whose bytes match the demo chunk digest.
+  await reachPreparation(page);
+  await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
+  const download = page.getByRole('button', { name: 'Tải video về trình duyệt' });
+  await expect(download).toBeEnabled();
+  await download.click();
+  await expect(page.getByText(/Đã tải và xác minh 2 video/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Sẵn sàng', { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText(/Video đã được tải về và xác minh trên trình duyệt này/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tải video về trình duyệt' })).toHaveCount(0);
 });

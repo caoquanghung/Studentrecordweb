@@ -18,7 +18,7 @@ import {
   hasPreparedPackage,
   preparedPackageEvidence,
   restorePreparedPackage,
-} from '@/lib/study/zip-client';
+} from '@/lib/study/local-package';
 import type { SourceMode, StudyStatus, StudyVideo, TelemetryEvent } from '@/types/study';
 import { Countdown } from './Countdown';
 import { PostStudyForm } from './PostStudyForm';
@@ -251,15 +251,15 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   /**
    * Readiness evidence expires quickly on the server (STUDY_READINESS_TTL_SECONDS), so it is
    * refreshed right before Start instead of forcing the participant back to preparation.
-   * Streaming re-measures the network; ZIP re-submits the package verified earlier in this tab.
+   * Streaming re-measures the network; a local package re-submits the evidence verified earlier in this tab.
    */
   async function refreshReadiness() {
     const combination = status?.combination;
     if (!combination) throw new Error('Playlist không còn khả dụng.');
     if (initialSourceMode === 'zip') {
       const evidence = preparedPackageEvidence(status?.participantId ?? '', combination.id, combination.version);
-      if (!evidence) throw new Error('Package ZIP chưa sẵn sàng. Hãy quay lại bước chuẩn bị.');
-      await studyClient.readiness('zip', true, evidence);
+      if (!evidence) throw new Error('Video chưa được tải về trình duyệt này. Hãy quay lại bước chuẩn bị.');
+      await studyClient.readiness('zip', true, { ...evidence });
       return;
     }
     const metrics = await checkStreamingReadiness(combination, status?.policy);
@@ -277,7 +277,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     }
     if (initialSourceMode === 'zip' && status?.combination
       && !hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version)) {
-      setError('Package ZIP chưa sẵn sàng. Hãy quay lại bước chuẩn bị.');
+      setError('Video chưa được tải về trình duyệt này. Hãy quay lại bước chuẩn bị.');
       return;
     }
     setBusy(true);
@@ -289,7 +289,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       // Fullscreen first: it needs the click's transient user activation, which the network calls below would outlast.
       await document.documentElement.requestFullscreen();
       stage = 'Kiểm tra lại nguồn phát không đạt';
-      setStartStage(initialSourceMode === 'zip' ? 'Đang xác nhận package ZIP…' : 'Đang kiểm tra lại kết nối…');
+      setStartStage(initialSourceMode === 'zip' ? 'Đang xác nhận video đã tải…' : 'Đang kiểm tra lại kết nối…');
       await refreshReadiness();
       stage = 'Server chưa cho phép bắt đầu';
       setStartStage('Đang bắt đầu…');
@@ -504,7 +504,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const nextSource = nextVideo && preloadNext ? sourceFor(nextVideo) : null;
   return <div className={styles.runtime}>
     <header className={styles.topbar}><div className={styles.status}><span className={styles.liveDot} /><div><strong>{phase === 'post-study' ? 'Khảo sát sau study' : currentVideo?.title}</strong><span>Phiên đang được giám sát · Không rời khỏi trang</span></div></div><div className={styles.sync}><Icon name="shield" size={15} /> Đang đồng bộ</div></header>
-    {phase === 'watching' && currentVideo && combination && videoSource && <main className={styles.main}><div className={styles.videoMeta}><div><h1>{currentVideo.title}</h1><p>Bài {videoIndex + 1} / {combination.videos.length} · {initialSourceMode === 'zip' ? 'Nguồn ZIP cục bộ' : 'Streaming cloud'}</p></div><span className={styles.timer}>{Math.floor(progress)}s / {currentVideo.durationSeconds}s</span></div><div className={styles.progressTrack}><span style={{ width: `${Math.min(100, (progress / Math.max(1, currentVideo.durationSeconds)) * 100)}%` }} /></div><div className={styles.videoFrame}><video
+    {phase === 'watching' && currentVideo && combination && videoSource && <main className={styles.main}><div className={styles.videoMeta}><div><h1>{currentVideo.title}</h1><p>Bài {videoIndex + 1} / {combination.videos.length} · {initialSourceMode === 'zip' ? 'Video lưu trên trình duyệt' : 'Streaming cloud'}</p></div><span className={styles.timer}>{Math.floor(progress)}s / {currentVideo.durationSeconds}s</span></div><div className={styles.progressTrack}><span style={{ width: `${Math.min(100, (progress / Math.max(1, currentVideo.durationSeconds)) * 100)}%` }} /></div><div className={styles.videoFrame}><video
       key={currentVideo.id}
       ref={videoRef}
       className={styles.video}

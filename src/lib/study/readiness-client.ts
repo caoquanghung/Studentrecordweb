@@ -43,7 +43,7 @@ async function checkRemainingVideosReachable(combination: Combination, timeoutMs
 }
 
 export async function checkStreamingReadiness(combination: Combination, policy?: ReadinessPolicy) {
-  if (!navigator.onLine) throw new Error('Thiết bị đang offline. ZIP vẫn cần Internet để xác thực và gửi telemetry.');
+  if (!navigator.onLine) throw new Error('Thiết bị đang offline. Study luôn cần Internet để xác thực và gửi telemetry.');
   const probe = document.createElement('video');
   // `mimeType` may carry a codecs parameter (video/mp4; codecs="avc1.640028, mp4a.40.2");
   // canPlayType then answers for the exact codecs instead of only the container.
@@ -76,7 +76,7 @@ export async function checkStreamingReadiness(combination: Combination, policy?:
     await reader.cancel().catch(() => undefined);
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
-      throw new Error('Kiểm tra streaming quá thời gian; hãy thử lại hoặc dùng ZIP.');
+      throw new Error('Kiểm tra streaming quá thời gian; hãy thử lại hoặc chọn tải video về trình duyệt.');
     }
     throw cause;
   } finally {
@@ -87,7 +87,7 @@ export async function checkStreamingReadiness(combination: Combination, policy?:
   const downloadMbps = (receivedBytes * 8) / durationMs / 1000;
   const requiredMbps = requiredMegabitsPerSecond(combination, bitrateMargin, minimumStreamMbps);
   if (receivedBytes < 65_536 || downloadMbps < requiredMbps) {
-    throw new Error(`Tốc độ đo được ${downloadMbps.toFixed(1)} Mbps, thấp hơn mức ${requiredMbps.toFixed(1)} Mbps. Hãy dùng ZIP hoặc thử lại sau.`);
+    throw new Error(`Tốc độ đo được ${downloadMbps.toFixed(1)} Mbps, thấp hơn mức ${requiredMbps.toFixed(1)} Mbps. Hãy chọn tải video về trình duyệt hoặc thử lại sau.`);
   }
   return {
     downloadMbps: Number(downloadMbps.toFixed(2)),

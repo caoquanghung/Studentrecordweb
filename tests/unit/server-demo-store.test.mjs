@@ -39,6 +39,17 @@ const linksSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 
+const packageSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/package-descriptor.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadPackageDescriptor() {
+  const exported = { exports: {} };
+  vm.runInNewContext(packageSource, { module: exported, exports: exported.exports, Number, Math, Array });
+  return exported.exports;
+}
+
 const reservationSource = ts.transpileModule(
   readFileSync(new URL('../../src/lib/study/reservation-policy.ts', import.meta.url), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -99,6 +110,7 @@ function fixture() {
       if (name === '@/lib/study/viewing-coverage') return loadCoverage();
       if (name === '@/lib/study/invitation-links') return loadLinks();
       if (name === '@/lib/study/reservation-policy') return loadReservationPolicy();
+      if (name === '@/lib/study/package-descriptor') return loadPackageDescriptor();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -143,7 +155,8 @@ test('deduplicates event IDs and sequences before moving to post-study', () => {
   api.demoSaveConsent(email, true);
   api.demoSavePreStudy(email, { age: 21 });
   api.demoAssign(email);
-  api.demoReadiness(email, 'zip', { packageId: 'fixture' });
+  const descriptor = api.demoPackage(email);
+  api.demoReadiness(email, 'zip', { packageId: descriptor.packageId, videoCount: descriptor.videos.length });
   const attempt = api.demoStart(email, 'zip');
 
   const first = event('event-1', 1, 'video_ended', {
@@ -319,4 +332,33 @@ test('invalidation extends the reservation by the grace period, capped at the re
     assert.ok(deadlines[index] - Date.now() <= 60_000 + 1000, `round ${index + 1} stays within the cap`);
   }
   assert.equal(deadlines[3], deadlines[2], 'the fourth invalidation gets no extension');
+});
+
+test('local package descriptor v2 carries exact sizes and chunk digests; readiness checks its evidence', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  assert.throws(() => api.demoPackage(email), expectCode('ASSIGNMENT_REQUIRED'));
+  api.demoAssign(email);
+  const descriptor = api.demoPackage(email);
+  assert.equal(descriptor.schemaVersion, 2);
+  assert.equal(descriptor.videos.length, 2);
+  assert.deepEqual(descriptor.videos.map((video) => video.sequence), [0, 1]);
+  assert.equal(descriptor.totalBytes, 2 * 1_128_375);
+  for (const video of descriptor.videos) {
+    assert.match(video.url, /^https:\/\//);
+    assert.equal(video.integrity.algorithm, 'sha256-chunks-v1');
+    assert.equal(video.integrity.orderedChunkDigests.length, 1);
+  }
+  assert.equal('manifest' in descriptor, false);
+  assert.throws(
+    () => api.demoReadiness(email, 'zip', { packageId: 'another-package', videoCount: 2 }),
+    expectCode('READINESS_EVIDENCE_INVALID'),
+  );
+  assert.throws(
+    () => api.demoReadiness(email, 'zip', { packageId: descriptor.packageId, videoCount: 1 }),
+    expectCode('READINESS_EVIDENCE_INVALID'),
+  );
+  assert.equal(api.demoReadiness(email, 'zip', { packageId: descriptor.packageId, videoCount: 2 }).status, 'passed');
 });

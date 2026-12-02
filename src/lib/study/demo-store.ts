@@ -14,6 +14,20 @@ import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import { invitationLinkRejection, invitationLinkStatus } from '@/lib/study/invitation-links';
 import { retryDeadline } from '@/lib/study/reservation-policy';
+import { buildPackageDescriptor } from '@/lib/study/package-descriptor';
+
+/**
+ * Exact size and `sha256-chunks-v1` digest (one 8 MiB chunk) of the CC0 demo video
+ * (MDN `flower.mp4`, 5 s), so demo mode exercises real local-package verification.
+ */
+const DEMO_MEDIA = {
+  sizeBytes: 1_128_375,
+  integrity: {
+    algorithm: 'sha256-chunks-v1',
+    chunkSizeBytes: 8_388_608,
+    orderedChunkDigests: ['0cd83d944a6ca7822b4a8306cecc60a36e859b041f6702c6a1ad9ead78924451'],
+  },
+};
 
 interface DemoParticipant {
   id: string;
@@ -240,33 +254,32 @@ export function demoPackage(email: string) {
   if (!item.assignment || item.assignment.status === 'released' || !combination) {
     throw new StudyError(409, 'ASSIGNMENT_REQUIRED', 'An active assignment is required.');
   }
-  const packageId = `demo-${combination.id}-v${combination.version}`;
-  return clone({
+  const descriptor = buildPackageDescriptor({
     participantId: item.id,
-    packageId,
-    manifestSha256: null,
-    manifest: {
-      schemaVersion: 1,
-      combinationId: combination.id,
-      contentVersion: combination.version,
-      packageId,
-      videos: combination.videos.map((video) => ({
-        videoId: video.id,
-        sequence: video.sequence,
-        relativePath: `videos/${video.sequence}-${video.id}.${video.mimeType === 'video/webm' ? 'webm' : 'mp4'}`,
-        mimeType: video.mimeType,
-        durationSeconds: video.durationSeconds,
-        sizeBytes: video.sizeBytes,
-      })),
-    },
-    combination,
+    packageId: `demo-${combination.id}-v${combination.version}`,
+    combinationId: combination.id,
+    contentVersion: combination.version,
+    videos: combination.videos.map((video) => ({
+      videoId: video.id, sequence: video.sequence, title: video.title, url: video.storageUrl,
+      mimeType: video.mimeType, durationSeconds: video.durationSeconds,
+      sizeBytes: DEMO_MEDIA.sizeBytes, integrity: DEMO_MEDIA.integrity,
+    })),
   });
+  if (!descriptor) throw new StudyError(409, 'PACKAGE_UNAVAILABLE', 'The demo package is incomplete.');
+  return clone(descriptor);
 }
 
 export function demoReadiness(email: string, sourceMode: SourceMode, metrics: Record<string, unknown>) {
   const item = participant(email);
   expire(item);
   if (!item.assignment || item.assignment.status === 'released') throw new StudyError(409, 'RESERVATION_EXPIRED', 'The reservation expired.');
+  if (sourceMode === 'zip') {
+    // Same evidence check as the repository: the package verified in the browser is the assigned one.
+    const expected = demoPackage(email);
+    if (metrics.packageId !== expected.packageId || Number(metrics.videoCount) !== expected.videos.length) {
+      throw new StudyError(422, 'READINESS_EVIDENCE_INVALID', 'The local package readiness evidence does not match the assigned package.');
+    }
+  }
   item.sourceMode = sourceMode;
   return { status: 'passed', sourceMode, metrics, expiresAt: new Date(Date.now() + getStudyConfig().readinessTtlSeconds * 1000).toISOString() };
 }

@@ -101,6 +101,15 @@ export function getStudyConfig(): StudyConfig {
   };
 }
 
+/**
+ * Browser-exposed Google Drive API key used to build media URLs for `gdrive` videos
+ * (document/media-package-contract.md §C). It must be restricted to the study origins and
+ * the Drive API. Null when unset; participant media requests then fail closed.
+ */
+export function getDriveApiKey() {
+  return process.env.GOOGLE_DRIVE_API_KEY?.trim() || null;
+}
+
 export function isClerkConfigured() {
   return Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.CLERK_SECRET_KEY);
 }

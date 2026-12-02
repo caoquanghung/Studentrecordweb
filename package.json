@@ -18,8 +18,6 @@
   "dependencies": {
     "@clerk/nextjs": "7.9.25",
     "@neondatabase/serverless": "1.2.0",
-    "@zip.js/zip.js": "2.24.0",
-    "client-zip": "2.5.1",
     "idb-keyval": "6.3.0",
     "next": "16.4.5",
     "react": "19.3.0",

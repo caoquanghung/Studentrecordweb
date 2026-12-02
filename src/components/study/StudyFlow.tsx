@@ -4,17 +4,17 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
-import { studyClient } from '@/lib/study/client';
+import { StudyApiError, studyClient } from '@/lib/study/client';
 import { useFormTiming } from '@/lib/study/form-timing';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
 import {
-  downloadStudyPackage,
   hasPreparedPackage,
-  prepareDirectPackage,
-  prepareZipPackage,
+  prepareLocalPackage,
   restorePreparedPackage,
-  supportsDirectPreparation,
-} from '@/lib/study/zip-client';
+  storedPackageBytes,
+  supportsLocalPackage,
+  type LocalPackageProgress,
+} from '@/lib/study/local-package';
 import type { SourceMode, StudyPackageDescriptor, StudyStatus } from '@/types/study';
 import { ParticipantShell, StudyPanel, participantStyles } from './ParticipantShell';
 import { Countdown } from './Countdown';
@@ -110,23 +110,29 @@ function AssignmentView({ status, busy, onAssign }: { status: StudyStatus; busy:
   </StudyPanel>;
 }
 
-const ZIP_ALREADY_PREPARED = 'Package cục bộ đã được xác minh trên trình duyệt này; không cần tải hoặc import lại. Hệ thống sẽ xác nhận lại package khi bạn bấm Bắt đầu study.';
+const LOCAL_ALREADY_PREPARED = 'Video đã được tải về và xác minh trên trình duyệt này; không cần tải lại. Hệ thống sẽ xác nhận lại khi bạn bấm Bắt đầu study.';
+
+function megabytes(bytes: number) {
+  return `${(bytes / 1_048_576).toFixed(bytes < 10_485_760 ? 1 : 0)} MB`;
+}
 
 function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => Promise<void> }) {
   // A package verified earlier (in this tab, or stored in OPFS before a reload) stays usable.
-  const [zipPrepared, setZipPrepared] = useState(() => Boolean(status.combination
+  const [localPrepared, setLocalPrepared] = useState(() => Boolean(status.combination
     && hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version)));
-  const [directSupported] = useState(() => supportsDirectPreparation());
-  const [source, setSource] = useState<SourceMode>(zipPrepared ? 'zip' : 'stream');
-  const [ready, setReady] = useState(zipPrepared);
+  const [localSupported] = useState(() => supportsLocalPackage());
+  const [source, setSource] = useState<SourceMode>(localPrepared ? 'zip' : 'stream');
+  const [ready, setReady] = useState(localPrepared);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(zipPrepared ? ZIP_ALREADY_PREPARED : '');
+  const [message, setMessage] = useState(localPrepared ? LOCAL_ALREADY_PREPARED : '');
   const [descriptor, setDescriptor] = useState<StudyPackageDescriptor | null>(null);
-  const [progressText, setProgressText] = useState('');
+  const [packageUnavailable, setPackageUnavailable] = useState('');
+  const [storedBytes, setStoredBytes] = useState(0);
+  const [progress, setProgress] = useState<LocalPackageProgress | null>(null);
   const [audioTested, setAudioTested] = useState(false);
   const [audioConfirmed, setAudioConfirmed] = useState(false);
   const [audioMessage, setAudioMessage] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
+  const downloadRef = useRef<AbortController | null>(null);
   const combination = status.combination;
   const assignment = status.assignment;
   const expire = useCallback(() => { void refresh(); }, [refresh]);
@@ -134,25 +140,36 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
   const combinationId = combination?.id;
   const combinationVersion = combination?.version;
   useEffect(() => {
-    if (!combinationId || combinationVersion == null || zipPrepared) return;
+    if (!combinationId || combinationVersion == null || localPrepared) return;
     let current = true;
     restorePreparedPackage(participantId, combinationId, combinationVersion).then((restored) => {
       if (!current || !restored) return;
-      setZipPrepared(true);
+      setLocalPrepared(true);
       setSource('zip');
       setReady(true);
-      setMessage(ZIP_ALREADY_PREPARED);
+      setMessage(LOCAL_ALREADY_PREPARED);
     }).catch(() => undefined);
     return () => { current = false; };
-  }, [participantId, combinationId, combinationVersion, zipPrepared]);
+  }, [participantId, combinationId, combinationVersion, localPrepared]);
   useEffect(() => {
     if (!assignment) return;
     let current = true;
     studyClient.package()
-      .then((value) => { if (current) setDescriptor(value); })
-      .catch(() => { if (current) setDescriptor(null); });
+      .then(async (value) => {
+        if (!current) return;
+        setDescriptor(value);
+        setPackageUnavailable('');
+        const stored = await storedPackageBytes(value).catch(() => 0);
+        if (current) setStoredBytes(stored);
+      })
+      .catch((error: unknown) => {
+        if (!current) return;
+        setDescriptor(null);
+        setPackageUnavailable(error instanceof StudyApiError && error.code === 'PACKAGE_UNAVAILABLE' ? error.message : '');
+      });
     return () => { current = false; };
   }, [assignment]);
+  useEffect(() => () => downloadRef.current?.abort(), []);
   if (!combination || !assignment) return null;
   const totalDuration = combination.videos.reduce((sum, video) => sum + video.durationSeconds, 0);
   async function runStreamingReadiness() {
@@ -167,61 +184,27 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
     catch (error) { setReady(false); setMessage(error instanceof Error ? error.message : 'Không thể kiểm tra.'); }
     finally { setBusy(false); }
   }
-  async function importZip(file?: File) {
-    if (!file) return;
-    setBusy(true); setReady(false); setMessage(''); setProgressText('Đang đọc manifest…');
+  async function downloadLocalPackage() {
+    const controller = new AbortController();
+    downloadRef.current = controller;
+    setBusy(true); setReady(false); setMessage('');
     try {
       const packageDescriptor = descriptor ?? await studyClient.package();
       setDescriptor(packageDescriptor);
-      const result = await prepareZipPackage(file, packageDescriptor, (completed, total) => {
-        setProgressText(`Đang xác minh video ${completed}/${total}…`);
-      });
-      await studyClient.readiness('zip', true, {
-        packageId: result.packageId,
-        videoCount: result.videoCount,
-        extractedBytes: result.extractedBytes,
-      });
-      setZipPrepared(true);
+      setProgress({ bytes: storedBytes, totalBytes: packageDescriptor.totalBytes, videoNumber: 1, videoCount: packageDescriptor.videos.length });
+      const evidence = await prepareLocalPackage(packageDescriptor, { onProgress: setProgress, signal: controller.signal });
+      await studyClient.readiness('zip', true, { ...evidence });
+      setLocalPrepared(true);
       setReady(true);
-      setMessage(`ZIP đã được xác minh: ${result.videoCount} video sẵn sàng phát cục bộ.`);
+      setStoredBytes(evidence.storedBytes);
+      setMessage(`Đã tải và xác minh ${evidence.videoCount} video (${megabytes(evidence.storedBytes)}). Video sẽ phát từ trình duyệt này.`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể chuẩn bị ZIP.');
+      setMessage(error instanceof Error ? error.message : 'Không thể tải video về trình duyệt.');
+      if (descriptor) setStoredBytes(await storedPackageBytes(descriptor).catch(() => 0));
     } finally {
-      setBusy(false); setProgressText('');
-      if (fileRef.current) fileRef.current.value = '';
+      downloadRef.current = null;
+      setBusy(false); setProgress(null);
     }
-  }
-  async function prepareDirect() {
-    setBusy(true); setReady(false); setMessage(''); setProgressText('Đang tải video về máy…');
-    try {
-      const packageDescriptor = descriptor ?? await studyClient.package();
-      setDescriptor(packageDescriptor);
-      const result = await prepareDirectPackage(packageDescriptor, (completed, total) => {
-        setProgressText(`Đã tải và xác minh ${completed}/${total} video…`);
-      });
-      await studyClient.readiness('zip', true, {
-        packageId: result.packageId,
-        videoCount: result.videoCount,
-        extractedBytes: result.extractedBytes,
-      });
-      setZipPrepared(true);
-      setReady(true);
-      setMessage(`Đã chuẩn bị ${result.videoCount} video để phát cục bộ.`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể chuẩn bị package.');
-    } finally {
-      setBusy(false); setProgressText('');
-    }
-  }
-  async function downloadPackage() {
-    if (!descriptor) { setMessage('Descriptor package chưa tải xong; vui lòng thử lại.'); return; }
-    setBusy(true); setMessage('Đang tạo package; không đóng trang này…');
-    try {
-      const result = await downloadStudyPackage(descriptor);
-      setMessage(result.mode === 'streamed-to-disk' ? 'Đã lưu package xuống máy.' : 'Trình duyệt đã bắt đầu tải package.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể tải package.');
-    } finally { setBusy(false); }
   }
   async function playAudioTest() {
     setAudioMessage('');
@@ -250,7 +233,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
     }
   }
   const canContinue = ready && audioConfirmed;
-  return <StudyPanel eyebrow="Chuẩn bị nội dung" title="Playlist của bạn đã được giữ chỗ" description="Chuẩn bị toàn bộ điều kiện trước khi bắt đầu. Việc tải hoặc nhập ZIP không kéo dài thời hạn giữ suất.">
+  return <StudyPanel eyebrow="Chuẩn bị nội dung" title="Playlist của bạn đã được giữ chỗ" description="Chuẩn bị toàn bộ điều kiện trước khi bắt đầu. Việc tải video không kéo dài thời hạn giữ suất.">
     <div className={styles.stack}>
       <div className={styles.assignment}>
         <article className={styles.playlist}><h2>{combination.title}</h2><p>{combination.description}</p><ul className={styles.videoList}>{combination.videos.map((video) => <li className={styles.videoItem} key={video.id}><span className={styles.videoNumber}>{video.sequence}</span><strong>{video.title}</strong><time>{formatDuration(video.durationSeconds)}</time></li>)}</ul></article>
@@ -258,17 +241,24 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
       </div>
       <div><span className={styles.legend}>Chọn nguồn phát</span><div className={styles.sourceGrid}>
         <button type="button" className={`${styles.sourceCard} ${source === 'stream' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('stream'); setReady(false); setMessage(''); }}><span className={styles.sourceIcon}><Icon name="wifi" /></span><h2>Streaming từ cloud</h2><p>Video tải dần trong lúc xem. Phù hợp khi đường truyền ổn định.</p><small>Kiểm tra mạng trước khi bắt đầu</small></button>
-        <button type="button" className={`${styles.sourceCard} ${source === 'zip' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('zip'); setReady(zipPrepared); setMessage(zipPrepared ? ZIP_ALREADY_PREPARED : ''); }}><span className={styles.sourceIcon}><Icon name="archive" /></span><h2>Phát từ gói ZIP</h2><p>Tải đầy đủ tài nguyên trước và phát cục bộ trong website; vẫn cần Internet để gửi log.</p><small>Có thể dùng ngay cả khi mạng tốt</small></button>
+        <button type="button" className={`${styles.sourceCard} ${source === 'zip' ? styles.sourceCardActive : ''}`} onClick={() => { setSource('zip'); setReady(localPrepared); setMessage(localPrepared ? LOCAL_ALREADY_PREPARED : ''); }}><span className={styles.sourceIcon}><Icon name="archive" /></span><h2>Tải về trình duyệt</h2><p>Tải toàn bộ video một lần vào bộ nhớ của trình duyệt này rồi phát từ máy; vẫn cần Internet để gửi log.</p><small>Có thể dùng ngay cả khi mạng tốt</small></button>
       </div></div>
       <div className={styles.readiness}>
         <div className={styles.readinessRow}><span>Trạng thái nguồn</span><strong className={ready ? styles.statusOk : styles.statusWait}>{ready ? 'Sẵn sàng' : 'Chưa kiểm tra'}</strong></div>
         {message && <div className={participantStyles.notice} aria-live="polite"><Icon name={ready ? 'check' : 'warning'} /><span>{message}</span></div>}
-        {progressText && <p aria-live="polite">{progressText}</p>}
-        {source === 'zip' && <><input ref={fileRef} className={styles.fileInput} type="file" accept=".zip,application/zip" onChange={(event) => void importZip(event.target.files?.[0])} />
-          {directSupported
-            ? <p className={styles.hint}>Khuyến nghị: <strong>Chuẩn bị trực tiếp</strong> tải toàn bộ video vào bộ nhớ của trình duyệt và xác minh ngay, không cần lưu rồi import file ZIP. Package vẫn còn nếu bạn tải lại trang.</p>
-            : <p className={styles.hint}>Trình duyệt này chỉ hỗ trợ package ZIP tối đa 256 MiB. Để chuẩn bị bài giảng đầy đủ, hãy dùng Chrome hoặc Edge trên máy tính.</p>}
-          <div className={participantStyles.actions}>{directSupported && <button className={participantStyles.primary} type="button" disabled={busy || !descriptor} onClick={() => void prepareDirect()}>Chuẩn bị trực tiếp</button>}<button className={participantStyles.secondary} type="button" disabled={busy || !descriptor} onClick={() => void downloadPackage()}>Tải package ZIP</button><button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>Import và xác minh ZIP</button></div></>}
+        {source === 'zip' && <>
+          {packageUnavailable
+            ? <p className={styles.hint}>{packageUnavailable}</p>
+            : !localSupported
+              ? <p className={styles.hint}>Trình duyệt này không hỗ trợ lưu video. Hãy dùng bản mới của Chrome, Edge, Firefox hoặc Safari, hoặc chọn streaming.</p>
+              : <p className={styles.hint}>{descriptor ? `Dung lượng: ${megabytes(descriptor.totalBytes)}. ` : ''}Video chỉ tải một lần và được giữ trên trình duyệt này, kể cả khi tải lại trang, cho đến khi bạn hoàn tất study. Nếu mạng bị ngắt, phần đã tải được giữ lại để tải tiếp.</p>}
+          {progress && <div className={styles.downloadProgress} aria-live="polite"><progress max={progress.totalBytes} value={progress.bytes} /><span>Đang tải video {progress.videoNumber}/{progress.videoCount} · {megabytes(progress.bytes)} / {megabytes(progress.totalBytes)}</span></div>}
+          {!localPrepared && localSupported && !packageUnavailable && <div className={participantStyles.actions}>
+            {busy
+              ? <button className={participantStyles.secondary} type="button" onClick={() => downloadRef.current?.abort()}>Dừng tải</button>
+              : <button className={participantStyles.primary} type="button" disabled={!descriptor} onClick={() => void downloadLocalPackage()}>{storedBytes > 0 ? `Tiếp tục tải (đã có ${megabytes(storedBytes)})` : 'Tải video về trình duyệt'}</button>}
+          </div>}
+        </>}
         {source === 'stream' && <button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => void runStreamingReadiness()}>{busy ? 'Đang kiểm tra…' : 'Kiểm tra khả năng streaming'}</button>}
       </div>
       <div className={styles.readiness}>

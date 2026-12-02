@@ -106,6 +106,10 @@ if (command === 'verify') {
     IF to_regprocedure('study_retry_deadline(timestamptz,timestamptz,integer,jsonb)') IS NULL THEN
       RAISE EXCEPTION 'Missing study_retry_deadline';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'combination_videos' AND column_name = 'media_provider') THEN
+      RAISE EXCEPTION 'Missing combination_videos.media_provider';
+    END IF;
   END $$;`]);
   console.log('Database schema verified.');
   process.exit(0);

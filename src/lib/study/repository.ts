@@ -3,11 +3,13 @@ import 'server-only';
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
 import type { AuthContext, SessionContext } from '@/lib/auth';
-import { getStudyConfig } from '@/lib/study/config';
+import { getDriveApiKey, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import { generateInvitationToken, hashInvitationToken, invitationLinkStatus } from '@/lib/study/invitation-links';
+import { isMediaProvider, resolveMediaUrl } from '@/lib/study/media-source';
+import { buildPackageDescriptor } from '@/lib/study/package-descriptor';
 import * as demo from '@/lib/study/demo-store';
 import type {
   Assignment,
@@ -60,12 +62,31 @@ function mapAttempt(row: Row): StudyAttempt {
   };
 }
 
+/**
+ * The browser URL of a stored video (media package contract v2 §C), or '' when it cannot be
+ * built. Rows written before migration 0004 have no media_provider and are plain URLs.
+ */
+function videoUrl(row: Row) {
+  const provider = isMediaProvider(row.media_provider) ? row.media_provider : 'url';
+  return resolveMediaUrl(
+    { provider, url: text(row.storage_url) || null, fileId: text(row.media_file_id) || null },
+    { driveApiKey: getDriveApiKey() },
+  ) ?? '';
+}
+
 function mapVideo(row: Row): StudyVideo {
   return {
     id: text(row.video_id), title: text(row.title), sequence: number(row.sequence),
-    durationSeconds: number(row.duration_seconds), storageUrl: text(row.storage_url),
+    durationSeconds: number(row.duration_seconds), storageUrl: videoUrl(row),
     mimeType: text(row.mime_type), sizeBytes: row.size_bytes == null ? undefined : number(row.size_bytes),
   };
+}
+
+/** Fails closed when a video URL cannot be built, for example a Drive video without GOOGLE_DRIVE_API_KEY. */
+function requireMediaUrls(combination: Combination) {
+  if (combination.videos.some((video) => !video.storageUrl)) {
+    throw new StudyError(503, 'MEDIA_NOT_CONFIGURED', 'Media delivery is not configured for this combination.');
+  }
 }
 
 async function dbCombination(combinationId: string, version?: number): Promise<Combination | null> {
@@ -197,6 +218,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     if (number(snapshot.connectionTimeoutSeconds) > 0) policy.connectionTimeoutSeconds = number(snapshot.connectionTimeoutSeconds);
   }
   const combination = assignment ? await dbCombination(assignment.combinationId, assignment.combinationVersion) : null;
+  if (combination && assignment && !['completed', 'released'].includes(assignment.status)) requireMediaUrls(combination);
   const post = assignment ? await sql`SELECT 1 FROM form_responses WHERE participant_id = ${pid}::uuid
     AND form_kind = 'post_study' AND form_version = ${text(config.post_study_version)}
     AND assignment_id = ${assignment.id}::uuid AND status = 'submitted' LIMIT 1;` : [];
@@ -308,16 +330,29 @@ export async function getPackage(context: AuthContext) {
     throw new StudyError(409, 'ASSIGNMENT_REQUIRED', 'An active assignment is required.');
   }
   const sql = getDb();
-  const versions = await sql`SELECT package_id, manifest, manifest_sha256 FROM combination_versions
-    WHERE combination_id = ${status.assignment.combinationId}::uuid
-      AND version = ${status.assignment.combinationVersion} LIMIT 1;`;
-  return {
+  const { combinationId, combinationVersion } = status.assignment;
+  const [versions, integrities] = await Promise.all([
+    sql`SELECT package_id FROM combination_versions
+      WHERE combination_id = ${combinationId}::uuid AND version = ${combinationVersion} LIMIT 1;`,
+    sql`SELECT video_id, integrity FROM combination_videos
+      WHERE combination_id = ${combinationId}::uuid AND combination_version = ${combinationVersion};`,
+  ]);
+  const integrityByVideo = new Map(integrities.map((row) => [text(row.video_id), row.integrity]));
+  const descriptor = buildPackageDescriptor({
     participantId: status.participantId ?? '',
-    packageId: versions[0]?.package_id,
-    manifest: versions[0]?.manifest,
-    manifestSha256: versions[0]?.manifest_sha256,
-    combination: status.combination,
-  };
+    packageId: text(versions[0]?.package_id),
+    combinationId,
+    contentVersion: combinationVersion,
+    videos: status.combination.videos.map((video) => ({
+      videoId: video.id, sequence: video.sequence, title: video.title, url: video.storageUrl,
+      mimeType: video.mimeType, durationSeconds: video.durationSeconds, sizeBytes: video.sizeBytes,
+      integrity: integrityByVideo.get(video.id),
+    })),
+  });
+  if (!descriptor) {
+    throw new StudyError(409, 'PACKAGE_UNAVAILABLE', 'This playlist has no verifiable local package; use streaming.');
+  }
+  return descriptor;
 }
 
 export async function saveReadiness(context: AuthContext, sourceMode: SourceMode, passed: boolean, metrics: Record<string, unknown>) {
@@ -347,7 +382,7 @@ export async function saveReadiness(context: AuthContext, sourceMode: SourceMode
         AND version = ${status.assignment.combinationVersion} LIMIT 1;`;
     if (text(metrics.packageId) !== text(versions[0]?.package_id)
       || number(metrics.videoCount) !== (status.combination?.videos.length ?? 0)) {
-      throw new StudyError(422, 'READINESS_EVIDENCE_INVALID', 'The ZIP readiness evidence does not match the assigned package.');
+      throw new StudyError(422, 'READINESS_EVIDENCE_INVALID', 'The local package readiness evidence does not match the assigned package.');
     }
   }
   const rows = await sql`INSERT INTO readiness_results (assignment_id, source_mode, combination_version, status, metrics, expires_at)
@@ -719,6 +754,7 @@ export async function adminUpdateCombination(context: AuthContext, id: string, p
   if (patch.enabled === true && current.videos.length === 0) {
     throw new StudyError(409, 'COMBINATION_NOT_READY', 'Add a validated content version with at least one video before enabling this combination.');
   }
+  if (patch.enabled === true) requireMediaUrls(current);
   const target = patch.targetQuota ?? current.targetQuota;
   const rows = await sql`UPDATE combinations SET title = ${patch.title ?? current.title},
       description = ${patch.description ?? current.description}, target_quota = ${target},

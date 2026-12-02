@@ -36,34 +36,34 @@ export interface StudyVideo {
   sizeBytes?: number;
 }
 
-export interface StudyPackageManifestVideo {
+/** `sha256-chunks-v1`: SHA-256 of each consecutive fixed-size chunk; the last may be shorter. */
+export interface ChunkIntegrity {
+  algorithm: 'sha256-chunks-v1';
+  chunkSizeBytes: number;
+  orderedChunkDigests: string[];
+}
+
+/** One video of a local package (media package contract v2 §C). */
+export interface StudyPackageVideo {
   videoId: string;
   sequence: number;
-  relativePath: string;
+  title: string;
+  url: string;
   mimeType: string;
   durationSeconds: number;
-  sizeBytes?: number;
-  integrity?: {
-    algorithm?: string;
-    chunkSizeBytes?: number;
-    orderedChunkDigests?: string[];
-  };
+  sizeBytes: number;
+  integrity: ChunkIntegrity;
 }
 
-export interface StudyPackageManifest {
-  schemaVersion: number;
-  combinationId: string;
-  contentVersion: number;
-  packageId: string;
-  videos: StudyPackageManifestVideo[];
-}
-
+/** `GET /api/study/package` response (media package contract v2 §C). */
 export interface StudyPackageDescriptor {
+  schemaVersion: 2;
   participantId: string;
   packageId: string;
-  manifest?: StudyPackageManifest | Record<string, unknown>;
-  manifestSha256?: string | null;
-  combination: Combination;
+  combinationId: string;
+  contentVersion: number;
+  totalBytes: number;
+  videos: StudyPackageVideo[];
 }
 
 export interface Combination {
