@@ -1,7 +1,7 @@
 # Student Web — Requirements and Study Protocol Specification
 
-Version: 1.2 — Implemented baseline for owner review  
-Date: 2026-11-09  
+Version: 1.3 — Implemented baseline for owner review  
+Date: 2026-12-02 (1.3: shareable invitation links, C-01 revised; non-indexing requirement)  
 Status: Runnable implementation baseline; protocol, consent and production integrations still require owner/institutional review.
 
 Implementation companion: [Student Web technical design](student-web-technical-design.md), covering Record Web reuse, stack, database locking, playback, ZIP/OPFS preparation, telemetry synchronization, purge, configuration and verification.
@@ -32,7 +32,7 @@ Labels used throughout:
 
 | ID | Decision |
 | --- | --- |
-| C-01 | Only email addresses invited by an administrator may participate. Authentication uses Clerk and the invited email. |
+| C-01 | Participation requires an invitation: an administrator either invites an email address or creates a shareable invitation link, and anyone who opens a valid link may join. Every participant still signs in through Clerk with a verified email. *(Revised 2026-12-02 by the owner; previously email invitations only.)* |
 | C-02 | Participants perform the study remotely on their own laptops. Mobile participation is outside the initial target. |
 | C-03 | A combination is an ordered playlist of lecture recording sessions. Different combinations contain different lecture recordings. |
 | C-04 | Each participant has one assigned combination at a time and completes one combination for the study. Reassignment is allowed after losing a reservation. |
@@ -74,7 +74,7 @@ There must be a visible and documented development integration for supplying exa
 
 | Term | Meaning |
 | --- | --- |
-| Participant / pID | A stable participant identifier mapped to a verified invited email. Research exports primarily use pID. |
+| Participant / pID | A stable participant identifier mapped to a verified email admitted by an email invitation or an invitation link. Research exports primarily use pID. |
 | Combination | An ordered, versioned playlist with a target quota and references to its media resources. |
 | Assignment | The participant's current combination selection and its immutable content version. |
 | Reservation / slot | One quota unit held for that assignment. Distinct from an actively open browser connection. |
@@ -85,8 +85,8 @@ There must be a visible and documented development integration for supplying exa
 
 ## 4. Participant flow
 
-1. Admin authorizes an email and sends an invitation.
-2. Participant signs in through Clerk using that verified email. An invitation does not itself reserve a combination.
+1. Admin authorizes an email and sends an invitation, or creates a shareable invitation link and distributes it.
+2. Participant signs in through Clerk with a verified email: the invited email, or any verified email when joining through a valid link. Neither an invitation nor a link reserves a combination.
 3. The website displays the study description and appropriate consent/assent workflow.
 4. Participant agrees and completes pre-study. Save the versioned submission before requesting assignment.
 5. Assignment runs and atomically holds one combination slot. Show the playlist duration and reservation countdown.
@@ -104,7 +104,9 @@ Before Step 9, leaving is permitted. After Step 9, an interruption invalidates t
 
 ### 5.1 Access and roles
 
-- Authenticate email ownership through Clerk. A verified invited email must match the study authorization; a shared invitation URL alone is insufficient.
+- Authenticate email ownership through Clerk. The verified email must hold a study authorization: an email invitation, or an invitation created by redeeming a valid shareable link while signed in. Opening a link without signing in grants nothing.
+- Invitation links are created by admins. Only a hash of the link token is stored, so the link is shown once at creation. A link can carry an optional expiry and an optional use limit and can be revoked; any of these stops new participants but never removes access already granted. Reopening a link with an email that already has an invitation consumes no use.
+- The website serves study participants only and must not be indexed by search engines: `robots.txt` disallows all crawlers, and every response carries `noindex`. Invitation-link pages send no `Referer`.
 - Check access and workflow prerequisites on every relevant server operation, not only in navigation components.
 - Students can access only their own assignment, answers, progress, and permitted media.
 - Admins can manage invitations and combinations, inspect study data, and export it. Client-controlled role fields must not grant privileges.
@@ -311,7 +313,7 @@ Collect a minimal device/browser capability summary and network readiness result
 
 Completion requires all of the following:
 
-1. Verified invited participant and appropriate versioned consent/permission.
+1. Verified participant admitted by an email invitation or an invitation link, with appropriate versioned consent/permission.
 2. Current assignment and an authorized uninterrupted attempt.
 3. All assigned videos completed sequentially at 1× with valid contiguous playback coverage and no invalidating incident.
 4. Current post-study submission saved for the relevant combination and attempt.
@@ -326,6 +328,7 @@ Commit the attempt completion, assignment completion, quota transition, and term
 ### 11.1 Invitations
 
 - Invite by email and view invitation/delivery status.
+- Create, list and revoke shareable invitation links with an optional label, expiry and use limit; see each link's use count and status. Show whether each participant joined by email invitation or by link.
 - View whether the participant has signed in and completed pre-study.
 - **Proposed:** support resend and revoke. Revocation must not masquerade as an automatic deletion request for existing research data.
 
@@ -354,7 +357,8 @@ This is a responsibility map, not an approved database schema.
 | Record | Main fields/responsibility |
 | --- | --- |
 | Participant | pID, Clerk user reference, verified email mapping, role/access status. |
-| Invitation | Email authorization, invitation status, sender, delivery reference and timestamps. |
+| Invitation | Email authorization, invitation status, source (admin email or link), sender or link reference, delivery reference and timestamps. |
+| Invitation link | Token hash, label, creator, optional expiry, optional use limit, use count, revocation time. |
 | Study configuration | Consent/form versions, reservation configuration, source/readiness settings and strict participation policy. One active study initially. |
 | Consent/permission | Participant, approved route, version, explicit confirmation, timestamp, permitted evidence reference. |
 | Form response | Participant, form/version, optional combination/attempt association, answers, draft/submitted state and form timing. |
@@ -373,6 +377,7 @@ Exact route names are illustrative; these boundaries make placeholder behavior a
 
 | Operation | Responsibility |
 | --- | --- |
+| Redeem invitation link | Check the link (exists, not revoked or expired, use limit) under a lock, then create the invitation for the signed-in verified email idempotently. |
 | Accept invitation / participant bootstrap | Match verified email, authorize participant, find/create stable pID idempotently. |
 | Save consent and pre-study | Enforce consent prerequisites and versioning; save reusable pre-study. |
 | Request assignment | Return held assignment or expire/release old one, invoke selector, reserve atomically. |
@@ -414,7 +419,7 @@ Initial Start Study produces Watching. A retry creates a new attempt; Invalid ne
 
 | ID | Scenario and expected result |
 | --- | --- |
-| A-01 | Uninvited verified Clerk user or a different email opening a forwarded invite cannot enter the study. |
+| A-01 | A verified Clerk user without an email invitation cannot enter the study unless they open a valid invitation link. A revoked, expired or used-up link admits no new participant, and concurrent redemptions never exceed a link's use limit. |
 | A-02 | Reopening the site before Start Study preserves pID, pre-study, assignment, and the original countdown. |
 | A-03 | Two users compete for one remaining slot: exactly one acquires it; no quota oversubscription. |
 | A-04 | Duplicate assignment/start requests do not create additional slots or active attempts. A second tab cannot advance another valid run concurrently. |
@@ -480,7 +485,7 @@ Once you press Start Study, stay on the study page until you submit the final qu
 You may leave the preparation page before pressing Start Study. Your assigned slot expires after the countdown shown on that page. If it expires, we will keep your pre-study answers and select a playlist again when you return.
 
 **What information is collected?**  
-We collect your questionnaire answers and timing, playlist assignment, video playback timing, whether the study page is visible/focused, network/playback errors, and limited browser capability information. Your invited email is linked to a participant code for access and administration. We do not record your camera, microphone, screen, or unrelated browsing.
+We collect your questionnaire answers and timing, playlist assignment, video playback timing, whether the study page is visible/focused, network/playback errors, and limited browser capability information. Your sign-in email is linked to a participant code for access and administration. We do not record your camera, microphone, screen, or unrelated browsing.
 
 **What happens if an attempt is invalid?**  
 We delete that attempt's viewing telemetry and viewing progress. Your pre-study answers, consent record, and any saved final-questionnaire answers remain. [If approved: We keep a minimal record that an attempt was invalid, its time, and a general reason.] Detailed deleted viewing events are not included in research exports. Backup deletion follows [approved retention/deletion policy].

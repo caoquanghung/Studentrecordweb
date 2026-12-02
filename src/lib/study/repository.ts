@@ -7,10 +7,13 @@ import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
+import { generateInvitationToken, hashInvitationToken, invitationLinkStatus } from '@/lib/study/invitation-links';
 import * as demo from '@/lib/study/demo-store';
 import type {
   Assignment,
   Combination,
+  InvitationLinkInput,
+  InvitationLinkSummary,
   SourceMode,
   StudyAttempt,
   StudyStatus,
@@ -566,6 +569,74 @@ export async function completeAttempt(context: AuthContext, attemptId: string, c
   return result;
 }
 
+/**
+ * Joins the study through a shareable link (BR-2.6). The signed-in user's verified email
+ * receives an invitation through `redeem_invitation_link`, which enforces revocation,
+ * expiry and the use limit under a row lock; the existing bootstrap then creates the pID.
+ */
+export async function redeemInvitationLink(context: AuthContext, token: string) {
+  const tokenHash = await hashInvitationToken(token);
+  if (context.demo) {
+    demo.demoRedeemInvitationLink(context.email, tokenHash);
+    demo.demoBootstrap(context.email);
+    return;
+  }
+  const sql = getDb();
+  const rows = await sql`SELECT redeem_invitation_link(${tokenHash}, ${context.email}) AS result;`;
+  const result = jsonObject(rows[0]?.result);
+  if (result.error) {
+    const code = text(result.error);
+    throw new StudyError(code === 'INVITATION_LINK_INVALID' ? 404 : 410, code, 'The invitation link cannot be used.');
+  }
+  await bootstrap(context);
+}
+
+function mapInvitationLink(row: Row): InvitationLinkSummary {
+  const link = {
+    id: text(row.id),
+    label: text(row.label),
+    createdAt: iso(row.created_at),
+    expiresAt: row.expires_at ? iso(row.expires_at) : null,
+    maxUses: row.max_uses == null ? null : number(row.max_uses),
+    useCount: number(row.use_count),
+    revokedAt: row.revoked_at ? iso(row.revoked_at) : null,
+  };
+  return { ...link, status: invitationLinkStatus(link, new Date()) };
+}
+
+/** Creates a link and returns its token once; only the token hash is stored. */
+export async function adminCreateInvitationLink(context: AuthContext, input: InvitationLinkInput) {
+  const token = generateInvitationToken();
+  const tokenHash = await hashInvitationToken(token);
+  if (context.demo) return { link: demo.demoAdminCreateInvitationLink(input, tokenHash), token };
+  const sql = getDb();
+  const rows = await sql`INSERT INTO invitation_links (token_hash, label, created_by, expires_at, max_uses)
+    VALUES (${tokenHash}, ${input.label}, ${context.userId}, ${input.expiresAt}::timestamptz, ${input.maxUses})
+    RETURNING *;`;
+  const link = mapInvitationLink(rows[0]);
+  await recordAdminAudit(context, 'invitation_link.created', 'invitation_link', link.id, {
+    label: input.label, expiresAt: input.expiresAt, maxUses: input.maxUses,
+  });
+  return { link, token };
+}
+
+export async function adminInvitationLinks(context: AuthContext): Promise<InvitationLinkSummary[]> {
+  if (context.demo) return demo.demoAdminInvitationLinks();
+  const sql = getDb();
+  const rows = await sql`SELECT * FROM invitation_links ORDER BY created_at DESC LIMIT 200;`;
+  return rows.map(mapInvitationLink);
+}
+
+export async function adminRevokeInvitationLink(context: AuthContext, id: string) {
+  if (context.demo) return demo.demoAdminRevokeInvitationLink(id);
+  const sql = getDb();
+  const rows = await sql`UPDATE invitation_links SET revoked_at = COALESCE(revoked_at, NOW())
+    WHERE id = ${id}::uuid RETURNING *;`;
+  if (!rows[0]) throw new StudyError(404, 'INVITATION_LINK_NOT_FOUND', 'Invitation link not found.');
+  await recordAdminAudit(context, 'invitation_link.revoked', 'invitation_link', id);
+  return mapInvitationLink(rows[0]);
+}
+
 export async function adminInvitations(context: AuthContext) {
   if (context.demo) return demo.demoAdminInvitations();
   const sql = getDb();
@@ -663,13 +734,14 @@ export async function adminUpdateCombination(context: AuthContext, id: string, p
 export async function adminParticipants(context: AuthContext) {
   if (context.demo) return demo.demoAdminParticipants();
   const sql = getDb();
-  return sql`SELECT p.id, u.email,
+  return sql`SELECT p.id, u.email, i.source AS invitation_source,
       EXISTS (SELECT 1 FROM consents c WHERE c.participant_id = p.id AND c.accepted) AS consented,
       EXISTS (SELECT 1 FROM form_responses f WHERE f.participant_id = p.id AND f.form_kind = 'pre_study' AND f.status = 'submitted') AS pre_study_submitted,
       a.id AS assignment_id, a.status, a.combination_id, a.reservation_expires_at,
       c.title AS combination_title, t.status AS attempt_status, t.source_mode,
       COALESCE(t.completed_at, t.invalidated_at, t.started_at, a.completed_at, a.assigned_at, p.created_at) AS updated_at
     FROM participants p JOIN app_users u ON u.id = p.user_id
+    JOIN invitations i ON i.id = p.invitation_id
     LEFT JOIN LATERAL (SELECT * FROM assignments WHERE participant_id = p.id ORDER BY assigned_at DESC LIMIT 1) a ON TRUE
     LEFT JOIN LATERAL (SELECT * FROM attempts WHERE assignment_id = a.id ORDER BY attempt_number DESC LIMIT 1) t ON TRUE
     LEFT JOIN combinations c ON c.id = a.combination_id
@@ -687,6 +759,7 @@ export async function adminOverview(context: AuthContext) {
     email: text(row.email),
     status: text(row.status),
     deliveryStatus: text(row.delivery_status ?? row.deliveryStatus),
+    source: text(row.source) || 'admin',
     createdAt: iso(row.created_at ?? row.createdAt),
     acceptedAt: row.accepted_at || row.acceptedAt ? iso(row.accepted_at ?? row.acceptedAt) : null,
   }));
@@ -715,6 +788,7 @@ export async function adminOverview(context: AuthContext) {
       combination: text(row.combination_title) || combinationTitles.get(combinationId) || '—',
       status: currentStatus,
       sourceMode: text(row.source_mode ?? row.sourceMode) || null,
+      invitationSource: text(row.invitation_source ?? row.invitationSource) || 'admin',
       updatedAt: iso(row.updated_at ?? row.updatedAt) || new Date().toISOString(),
     };
   });
@@ -759,7 +833,8 @@ export async function adminExport(context: AuthContext) {
   const rows = await sql`SELECT
       clock_timestamp() AS exported_at,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
-        FROM (SELECT p.id, p.created_at FROM participants p) r) AS participants,
+        FROM (SELECT p.id, p.created_at, i.source AS invitation_source
+          FROM participants p JOIN invitations i ON i.id = p.invitation_id) r) AS participants,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.assigned_at), '[]'::jsonb)
         FROM (SELECT * FROM assignments) r) AS assignments,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.started_at), '[]'::jsonb)

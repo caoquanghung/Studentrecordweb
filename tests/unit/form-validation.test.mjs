@@ -41,6 +41,7 @@ vm.runInNewContext(source, {
   Date,
   require(name) {
     if (name === '@/lib/study/errors') return { StudyError, requireObject, requireUuid };
+    if (name === '@/lib/study/invitation-links') return { isWellFormedInvitationToken: (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) };
     throw new Error(`Unexpected dependency: ${name}`);
   },
 });
@@ -96,5 +97,32 @@ test('playback checkpoints must carry a video UUID and a finite, non-negative me
   assert.equal(telemetryEvents(checkpoint({ videoId, mediaTime: 12.5 })).length, 1);
   for (const payload of [{ mediaTime: 1 }, { videoId, mediaTime: -1 }, { videoId, mediaTime: '3' }, { videoId }]) {
     assert.throws(() => telemetryEvents(checkpoint(payload)), (cause) => cause.code === 'INVALID_EVENT' || cause.code === 'INVALID_REQUEST');
+  }
+});
+
+test('invitation tokens must be well formed', () => {
+  const { invitationToken } = exported.exports;
+  const token = 'A'.repeat(43);
+  assert.equal(invitationToken(token), token);
+  for (const value of ['', 'A'.repeat(42), null, 7]) {
+    assert.throws(() => invitationToken(value), (cause) => cause.code === 'INVITATION_LINK_INVALID' && cause.status === 404);
+  }
+});
+
+test('invitation link input: optional label, future expiry, and a 1–100000 use limit', () => {
+  const { invitationLinkInput } = exported.exports;
+  const now = new Date('2026-12-02T10:00:00Z');
+  assert.deepEqual(JSON.parse(JSON.stringify(invitationLinkInput({}, now))), { label: '', expiresAt: null, maxUses: null });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(invitationLinkInput({ label: '  HCI class ', expiresAt: '2026-12-03T00:00:00Z', maxUses: '25' }, now))),
+    { label: 'HCI class', expiresAt: '2026-12-03T00:00:00.000Z', maxUses: 25 },
+  );
+  assert.equal(invitationLinkInput({ maxUses: 100000 }, now).maxUses, 100000);
+  for (const body of [
+    { label: 'x'.repeat(121) }, { label: 5 },
+    { expiresAt: '2026-12-02T10:00:00Z' }, { expiresAt: 'tomorrow' },
+    { maxUses: 0 }, { maxUses: 1.5 }, { maxUses: 100001 }, { maxUses: 'ten' },
+  ]) {
+    assert.throws(() => invitationLinkInput(body, now), (cause) => cause.code === 'INVALID_INVITATION_LINK', JSON.stringify(body));
   }
 });

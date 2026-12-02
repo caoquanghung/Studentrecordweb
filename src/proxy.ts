@@ -8,6 +8,7 @@ function isPublicRoute(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   return pathname.startsWith('/sign-in')
     || pathname.startsWith('/privacy')
+    || pathname === '/robots.txt'
     || pathname === '/api/internal/study-cleanup';
 }
 

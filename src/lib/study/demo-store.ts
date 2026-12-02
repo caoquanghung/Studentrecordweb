@@ -1,6 +1,8 @@
 import type {
   Assignment,
   Combination,
+  InvitationLinkInput,
+  InvitationLinkSummary,
   SourceMode,
   StudyAttempt,
   StudyStatus,
@@ -10,6 +12,7 @@ import { getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
+import { invitationLinkRejection, invitationLinkStatus } from '@/lib/study/invitation-links';
 
 interface DemoParticipant {
   id: string;
@@ -29,11 +32,17 @@ interface DemoInvitation {
   email: string;
   status: 'pending' | 'accepted' | 'revoked';
   deliveryStatus: string;
+  source?: 'admin' | 'link';
   createdAt: string;
+}
+
+interface DemoInvitationLink extends Omit<InvitationLinkSummary, 'status'> {
+  tokenHash: string;
 }
 
 interface DemoState {
   invitations: DemoInvitation[];
+  invitationLinks: DemoInvitationLink[];
   participants: Map<string, DemoParticipant>;
   combinations: Combination[];
 }
@@ -89,9 +98,12 @@ const state: DemoState = globalDemo.__studentWebDemo ?? {
     id: '00000000-0000-4000-8000-000000000001', email: 'student.demo@example.com',
     status: 'accepted', deliveryStatus: 'demo', createdAt: new Date().toISOString(),
   }],
+  invitationLinks: [],
   participants: new Map(),
   combinations: structuredClone(demoCombinations),
 };
+// State created by an older build during hot reload has no link list yet.
+state.invitationLinks ??= [];
 globalDemo.__studentWebDemo = state;
 
 function now() { return new Date(); }
@@ -132,9 +144,36 @@ function expire(item: DemoParticipant) {
   }
 }
 
-export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatus {
-  const item = participant(email);
+function demoPolicy(): NonNullable<StudyStatus['policy']> {
   const config = getStudyConfig();
+  return {
+    heartbeatIntervalSeconds: config.heartbeatIntervalSeconds,
+    connectionTimeoutSeconds: config.connectionTimeoutSeconds,
+    telemetryFlushSeconds: config.telemetryFlushSeconds,
+    playbackSampleSeconds: config.playbackSampleSeconds,
+    maxBufferingSeconds: config.maxBufferingSeconds,
+    maxStartupSeconds: config.maxStartupSeconds,
+    readinessSampleBytes: config.readinessSampleBytes,
+    readinessTimeoutSeconds: config.readinessTimeoutSeconds,
+    streamBitrateMargin: config.streamBitrateMargin,
+    minimumStreamMbps: config.minimumStreamMbps,
+  };
+}
+
+export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatus {
+  let item: DemoParticipant;
+  try {
+    item = participant(email);
+  } catch (cause) {
+    // Same as the database path: an uninvited account gets `invited: false`, not an error,
+    // so the UI can show the "not invited / open your join link" screen.
+    if (!(cause instanceof StudyError) || cause.code !== 'INVITATION_REQUIRED') throw cause;
+    return {
+      mode: 'demo', participantId: null, email, role, invited: false, consented: false,
+      preStudySubmitted: false, assignment: null, attempt: null, combination: null,
+      postStudySubmitted: false, completed: false, serverTime: now().toISOString(), policy: demoPolicy(),
+    };
+  }
   expire(item);
   return {
     mode: 'demo', participantId: item.id, email, role, invited: true,
@@ -144,18 +183,7 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
     combination: combinationFor(item) ? clone(combinationFor(item)!) : null,
     postStudySubmitted: Boolean(item.postStudy), completed: item.completed,
     serverTime: now().toISOString(),
-    policy: {
-      heartbeatIntervalSeconds: config.heartbeatIntervalSeconds,
-      connectionTimeoutSeconds: config.connectionTimeoutSeconds,
-      telemetryFlushSeconds: config.telemetryFlushSeconds,
-      playbackSampleSeconds: config.playbackSampleSeconds,
-      maxBufferingSeconds: config.maxBufferingSeconds,
-      maxStartupSeconds: config.maxStartupSeconds,
-      readinessSampleBytes: config.readinessSampleBytes,
-      readinessTimeoutSeconds: config.readinessTimeoutSeconds,
-      streamBitrateMargin: config.streamBitrateMargin,
-      minimumStreamMbps: config.minimumStreamMbps,
-    },
+    policy: demoPolicy(),
   };
 }
 
@@ -397,6 +425,48 @@ export function demoAdminCreateInvitation(email: string) {
   }
   return clone(invitation);
 }
+function demoLinkSummary(link: DemoInvitationLink): InvitationLinkSummary {
+  const { tokenHash, ...summary } = link;
+  void tokenHash;
+  return { ...summary, status: invitationLinkStatus(link, now()) };
+}
+
+export function demoAdminCreateInvitationLink(input: InvitationLinkInput, tokenHash: string) {
+  const link: DemoInvitationLink = {
+    id: crypto.randomUUID(), tokenHash, label: input.label, createdAt: now().toISOString(),
+    expiresAt: input.expiresAt, maxUses: input.maxUses, useCount: 0, revokedAt: null,
+  };
+  state.invitationLinks.unshift(link);
+  return demoLinkSummary(link);
+}
+
+export function demoAdminInvitationLinks() { return state.invitationLinks.map(demoLinkSummary); }
+
+export function demoAdminRevokeInvitationLink(id: string) {
+  const link = state.invitationLinks.find((item) => item.id === id);
+  if (!link) throw new StudyError(404, 'INVITATION_LINK_NOT_FOUND', 'Invitation link not found.');
+  link.revokedAt ??= now().toISOString();
+  return demoLinkSummary(link);
+}
+
+/** Same rules as redeem_invitation_link in database/migrations/0002_invitation_links.sql. */
+export function demoRedeemInvitationLink(email: string, tokenHash: string) {
+  const link = state.invitationLinks.find((item) => item.tokenHash === tokenHash);
+  if (!link) throw new StudyError(404, 'INVITATION_LINK_INVALID', 'The invitation link cannot be used.');
+  const normalized = email.trim().toLowerCase();
+  const existing = state.invitations.find((item) => item.email === normalized);
+  if (existing) return clone(existing);
+  const rejection = invitationLinkRejection(link, now());
+  if (rejection) throw new StudyError(410, rejection, 'The invitation link cannot be used.');
+  const invitation: DemoInvitation = {
+    id: crypto.randomUUID(), email: normalized, status: 'pending', deliveryStatus: 'link',
+    source: 'link', createdAt: now().toISOString(),
+  };
+  state.invitations.unshift(invitation);
+  link.useCount += 1;
+  return clone(invitation);
+}
+
 export function demoAdminCombinations() { return clone(state.combinations); }
 export function demoAdminCreateCombination(input: { title: string; description?: string; targetQuota: number }) {
   const combination: Combination = {
@@ -419,7 +489,7 @@ export function demoAdminParticipants() {
   return [...state.participants.values()].map((item) => ({
     id: item.id, email: item.email, consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
     status: item.completed ? 'completed' : item.attempt?.status ?? item.assignment?.status ?? 'invited',
-    assignment: item.assignment, sourceMode: item.sourceMode,
+    assignment: item.assignment, sourceMode: item.sourceMode, invitationSource: demoInvitationSource(item.email),
   }));
 }
 export function demoAdminParticipant(id: string) {
@@ -427,6 +497,10 @@ export function demoAdminParticipant(id: string) {
   if (!item) throw new StudyError(404, 'PARTICIPANT_NOT_FOUND', 'Participant not found.');
   return clone({ ...item, combination: combinationFor(item) });
 }
+function demoInvitationSource(email: string) {
+  return state.invitations.find((invitation) => invitation.email === email)?.source ?? 'admin';
+}
+
 export function demoAdminExport() {
   const values = [...state.participants.values()];
   return clone({
@@ -438,7 +512,7 @@ export function demoAdminExport() {
       invalidAttemptTelemetry: 'purged',
       mode: 'demo',
     }],
-    participants: values.map((item) => ({ id: item.id })),
+    participants: values.map((item) => ({ id: item.id, invitationSource: demoInvitationSource(item.email) })),
     assignments: values.flatMap((item) => item.assignment ? [item.assignment] : []),
     attempts: values.flatMap((item) => item.attempt ? [item.attempt] : []),
     forms: values.flatMap((item) => [

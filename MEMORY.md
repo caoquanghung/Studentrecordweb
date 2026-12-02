@@ -19,7 +19,7 @@ Last updated: 2026-12-01.
 
 Resolve conflicts in this order:
 
-1. [document/student-web-specification.md](document/student-web-specification.md) v1.2: product and protocol source of truth. Owner decisions C-01…C-19 are **confirmed**; everything labelled **Proposed** still needs review.
+1. [document/student-web-specification.md](document/student-web-specification.md) v1.3 (2026-12-02: C-01 revised for invitation links): product and protocol source of truth. Owner decisions C-01…C-19 are **confirmed**; everything labelled **Proposed** still needs review.
 2. [document/student-web-technical-design.md](document/student-web-technical-design.md) v0.2: implementation design.
 3. [document/implementation-status.md](document/implementation-status.md): what the code actually does. Update it whenever a row's status changes.
    - [document/business-rules.md](document/business-rules.md): the enforced rules (BR-x.y), grouped by workflow stage. Update it whenever a rule changes.
@@ -94,6 +94,8 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Testing unload in demo E2E:** demo identity comes from the `x-studentweb-demo-email` header that Playwright injects; `keepalive` requests sent while a page unloads do not carry it (and Playwright does not report them). Test unload invalidation with the default `student.demo@example.com` identity.
 - **Web Workers and Turbopack:** `new Worker(new URL('./x.ts', import.meta.url))` is emitted as a raw `.ts` asset, not compiled. Workers live as self-contained JS in `public/workers/` (see `chunk-digest.js` and its parity unit test).
 - **Demo fixture durations:** the demo videos (MDN `flower.mp4`) are 5.055 s long, so fixtures declare 5 s. With the viewing coverage check, declared durations must match the media or completion fails.
+- **Invitation links need migration 0002:** the code from `feat/invitation-links` queries `invitations.source` and `invitation_links`. Apply `0002_invitation_links.sql` to the target database before deploying it. Clerk sign-up must be public, or link users cannot create accounts.
+- **Demo status for uninvited users** returns `invited: false` (like production) instead of throwing; the join and not-invited screens depend on it.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps

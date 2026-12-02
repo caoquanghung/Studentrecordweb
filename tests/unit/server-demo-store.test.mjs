@@ -34,6 +34,17 @@ const coverageSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 
+const linksSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/invitation-links.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadLinks() {
+  const exported = { exports: {} };
+  vm.runInNewContext(linksSource, { module: exported, exports: exported.exports, Date, crypto, TextEncoder, Uint8Array, Array, String, btoa });
+  return exported.exports;
+}
+
 function loadCoverage() {
   const exported = { exports: {} };
   vm.runInNewContext(coverageSource, { module: exported, exports: exported.exports, Number, Math });
@@ -73,6 +84,7 @@ function fixture() {
       if (name === '@/lib/study/errors') return { StudyError };
       if (name === '@/lib/study/assignment-selector') return loadSelector();
       if (name === '@/lib/study/viewing-coverage') return loadCoverage();
+      if (name === '@/lib/study/invitation-links') return loadLinks();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -227,4 +239,45 @@ test('refuses completion when checkpoints do not cover every video', () => {
   api.demoSavePostStudy(email, { understanding: 6 }, true);
   api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [event('post-study', 9, 'post_study_submitted')]);
   assert.throws(() => api.demoComplete(email, attempt.id, attempt.controlVersion, 9), expectCode('VIEWING_COVERAGE_INCOMPLETE'));
+});
+
+test('an invitation link admits new accounts, is idempotent, and enforces its limits', () => {
+  const api = fixture();
+  const hash = 'a'.repeat(64);
+  const link = api.demoAdminCreateInvitationLink({ label: 'class', expiresAt: null, maxUses: 1 }, hash);
+  assert.equal(link.status, 'active');
+  assert.throws(() => api.demoBootstrap('newcomer@example.com'), expectCode('INVITATION_REQUIRED'));
+
+  const invitation = api.demoRedeemInvitationLink('Newcomer@Example.com', hash);
+  assert.equal(invitation.source, 'link');
+  assert.equal(api.demoBootstrap('newcomer@example.com').email, 'newcomer@example.com');
+  // Reopening the link returns the same invitation and consumes no further use.
+  api.demoRedeemInvitationLink('newcomer@example.com', hash);
+  assert.equal(api.demoAdminInvitationLinks()[0].useCount, 1);
+  assert.equal(api.demoAdminInvitationLinks()[0].status, 'exhausted');
+
+  assert.throws(() => api.demoRedeemInvitationLink('second@example.com', hash), expectCode('INVITATION_LINK_EXHAUSTED'));
+  assert.throws(() => api.demoRedeemInvitationLink('second@example.com', 'b'.repeat(64)), expectCode('INVITATION_LINK_INVALID'));
+  // An email an admin already invited keeps its invitation and uses nothing.
+  api.demoRedeemInvitationLink('student.demo@example.com', hash);
+  assert.equal(api.demoAdminInvitationLinks()[0].useCount, 1);
+});
+
+test('revoked and expired links refuse new participants; export records the join source', () => {
+  const api = fixture();
+  const revoked = api.demoAdminCreateInvitationLink({ label: '', expiresAt: null, maxUses: null }, 'c'.repeat(64));
+  api.demoAdminRevokeInvitationLink(revoked.id);
+  assert.throws(() => api.demoRedeemInvitationLink('late@example.com', 'c'.repeat(64)), expectCode('INVITATION_LINK_REVOKED'));
+  api.demoAdminCreateInvitationLink({ label: '', expiresAt: '2000-01-01T00:00:00.000Z', maxUses: null }, 'd'.repeat(64));
+  assert.throws(() => api.demoRedeemInvitationLink('late@example.com', 'd'.repeat(64)), expectCode('INVITATION_LINK_EXPIRED'));
+  assert.throws(() => api.demoAdminRevokeInvitationLink('00000000-0000-4000-8000-00000000ffff'), expectCode('INVITATION_LINK_NOT_FOUND'));
+
+  api.demoAdminCreateInvitationLink({ label: '', expiresAt: null, maxUses: null }, 'e'.repeat(64));
+  api.demoRedeemInvitationLink('joined@example.com', 'e'.repeat(64));
+  api.demoBootstrap('joined@example.com');
+  api.demoBootstrap('student.demo@example.com');
+  const sources = Object.fromEntries(api.demoAdminParticipants().map((row) => [row.email, row.invitationSource]));
+  assert.equal(sources['joined@example.com'], 'link');
+  assert.equal(sources['student.demo@example.com'], 'admin');
+  assert.deepEqual(JSON.parse(JSON.stringify(api.demoAdminExport().participants.map((row) => row.invitationSource).sort())), ['admin', 'link']);
 });

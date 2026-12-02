@@ -144,3 +144,24 @@ export interface ApiErrorBody {
 export interface ApiResult<T> {
   data: T;
 }
+
+/** Admin input for a shareable invitation link (BR-2.7). */
+export interface InvitationLinkInput {
+  label: string;
+  /** ISO timestamp; null for no expiry. */
+  expiresAt: string | null;
+  /** null for unlimited uses. */
+  maxUses: number | null;
+}
+
+/** An invitation link as admins see it; the token itself is never returned after creation. */
+export interface InvitationLinkSummary {
+  id: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string | null;
+  maxUses: number | null;
+  useCount: number;
+  revokedAt: string | null;
+  status: 'active' | 'revoked' | 'expired' | 'exhausted';
+}

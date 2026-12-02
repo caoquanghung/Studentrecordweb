@@ -1,6 +1,6 @@
 # Student Web — Business Rules (as implemented)
 
-As of: 2026-12-02, branch `docs/study-review-followup`.
+As of: 2026-12-02, branch `feat/invitation-links` (spec v1.3).
 
 This file lists the rules the code enforces today, grouped by workflow stage. It describes **current behavior**, not the target. The product source of truth is the [specification v1.2](student-web-specification.md). Where the code deviates from it or a rule is still missing, see [implementation-status.md](implementation-status.md).
 
@@ -24,20 +24,26 @@ Each rule gives its basis:
 | BR-1.1 | There are two roles: `student` and `admin`. A student may only participate. An admin may manage invitations and combinations and read and export study data. | C-01, C-18 | Server: [roles.ts](../src/lib/auth/roles.ts) |
 | BR-1.2 | A user is an admin only through a signed Clerk session claim `appRole: "admin"` or the database row `app_users.role = 'admin'`. Client-supplied values never grant admin. There is no admin self-signup. | Spec §5.1 | Server: [auth.ts](../src/lib/auth.ts) |
 | BR-1.3 | Every account must have a **verified primary email** in Clerk. Otherwise requests fail with `VERIFIED_EMAIL_REQUIRED`. | C-01 | Server |
-| BR-1.4 | Every page except `/sign-in`, `/privacy` and the cleanup endpoint requires a signed-in session. | Default | Server: [proxy.ts](../src/proxy.ts) |
+| BR-1.4 | Every page except `/sign-in`, `/privacy`, `/robots.txt` and the cleanup endpoint requires a signed-in session. Invitation-link pages (`/join/<token>`) also require sign-in first. | Default | Server: [proxy.ts](../src/proxy.ts) |
 | BR-1.5 | An admin opening `/` is redirected to `/admin`. `/?preview=participant` shows the participant flow. An admin without an invitation has no participant record, so the admin cannot hold an assignment. | Default | Server/Client |
 | BR-1.6 | Mutating requests must come from the same origin; other origins get `CROSS_ORIGIN_REQUEST`. | Default | Server: [http.ts](../src/lib/study/http.ts) |
 | BR-1.7 | Heartbeat and telemetry requests authenticate from the signed session only, with no Clerk API call and no database writes. Ownership is still enforced through `participants.user_id`. | Default | Server: `getSessionContext` |
+| BR-1.8 | The site must not be indexed: `robots.txt` disallows every crawler, every response carries `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet`, and pages carry a `noindex` robots meta tag. `/join/*` responses send `Referrer-Policy: no-referrer` so link tokens do not leak. | Owner 2026-12-02 (spec §5.1) | Server: [robots.ts](../src/app/robots.ts), [next.config.ts](../next.config.ts), [layout.tsx](../src/app/layout.tsx) |
 
 ## 2. Invitations
 
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
-| BR-2.1 | Only invited email addresses may participate. Emails are compared trimmed and lowercased. | C-01 | Server |
-| BR-2.2 | Signing in with an invited email accepts the invitation and creates the participant record (pID). An invitation does not reserve a combination. | Spec §4 | Server: `bootstrap` |
+| BR-2.1 | A participant needs an invitation: either an admin invites their email, or they redeem a valid invitation link while signed in (BR-2.6). Emails are compared trimmed and lowercased. | C-01 (revised 2026-12-02) | Server |
+| BR-2.2 | Signing in with an invited email (or redeeming a link) accepts the invitation and creates the participant record (pID). Neither an invitation nor a link reserves a combination. | Spec §4 | Server: `bootstrap` |
 | BR-2.3 | Only invitations in status `pending` or `accepted` admit a participant. An invitation in `send_failed` currently blocks participation even though the email is authorized (known defect). | — | Server |
 | BR-2.4 | Inviting an email that already has a successfully sent invitation does nothing; there is no resend. Re-inviting a `revoked` or `send_failed` email resets it to `pending` and retries delivery. | Default | Server |
 | BR-2.5 | Delivery uses the Clerk invitations API and redirects to `NEXT_PUBLIC_APP_URL/sign-in`. A delivery failure marks the invitation `send_failed`. Both outcomes are written to the admin audit log. | Default | Server |
+| BR-2.6 | **Invitation links.** A signed-in user with a verified email who opens `/join/<token>` for a valid link receives an invitation (`source = link`) and becomes a participant. Any verified email is accepted; there is no domain restriction. | C-01 (revised 2026-12-02) | Server: `redeem_invitation_link` (SQL), `redeemInvitationLink`; client [JoinStudy.tsx](../src/components/study/JoinStudy.tsx) |
+| BR-2.7 | Admins create links with an optional label (≤ 120 characters), an optional future expiry and an optional use limit (1–100000). The token is 32 random bytes; only its SHA-256 hash is stored, so the link URL is shown once at creation. | Owner 2026-12-02 | Server: [invitation-links.ts](../src/lib/study/invitation-links.ts), `invitationLinkInput` |
+| BR-2.8 | A link admits no **new** participant once it is revoked, expired (server time, expiry instant exclusive) or used `max_uses` times, checked in that order. Concurrent redemptions are serialized by a row lock, so the use limit is never exceeded. | Owner 2026-12-02 | Server: SQL `redeem_invitation_link` (mirrored in `invitationLinkRejection`) |
+| BR-2.9 | Redeeming with an email that already has an invitation (admin or earlier link) returns that invitation unchanged and consumes no use. So reopening a link works even after it expired or was revoked, and an admin decision on that email stays in force. | Owner 2026-12-02 | Server: SQL |
+| BR-2.10 | Revocation is permanent and only stops new joins; participants who already joined keep their access and data. | Owner 2026-12-02 | Server |
 
 ## 3. Consent
 
@@ -176,7 +182,7 @@ Each rule gives its basis:
 | BR-15.3 | A quota cannot go below `completed + held` (`QUOTA_BELOW_CURRENT_USAGE`). This check counts every `active` assignment regardless of lease. | Proposed (§6.3) | Server |
 | BR-15.4 | Disabling a combination stops new assignments without changing the content of existing ones. Assignments are pinned to a content version. | Spec §7.1 | Server |
 | BR-15.5 | Invitations, combination changes and exports are written to the admin audit log. | Spec §11.3 | Server |
-| BR-15.6 | Exports (CSV/JSON) identify participants only by pID. They include assignments, attempts, forms, telemetry, combinations and versions. Consents and readiness results are not exported. The email-to-pID mapping is visible only in the live admin pages. | Spec §11.3 | Server: [export.ts](../src/lib/study/export.ts) |
+| BR-15.6 | Exports (CSV/JSON) identify participants only by pID plus `invitation_source` (`admin` or `link`). They include assignments, attempts, forms, telemetry, combinations and versions. Consents and readiness results are not exported. The email-to-pID mapping is visible only in the live admin pages. | Spec §11.3; owner 2026-12-02 | Server: [export.ts](../src/lib/study/export.ts) |
 | BR-15.7 | In CSV exports, cells starting with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'` so spreadsheets do not run them as formulas. | Spec §11.3 | Server |
 
 ## 16. Configuration values

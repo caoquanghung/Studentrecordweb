@@ -51,6 +51,7 @@ export const studyClient = {
   package: () => request<StudyPackageDescriptor>('/api/study/package'),
   consent: (payload: Record<string, unknown>) => request<StudyStatus>('/api/study/consent', { method: 'POST', body: JSON.stringify(payload) }),
   preStudy: (answers: Record<string, unknown>, timing: Record<string, unknown> = {}) => request<StudyStatus>('/api/study/pre-study', { method: 'PUT', body: JSON.stringify({ answers, timing }) }),
+  join: (token: string) => request<StudyStatus>('/api/study/join', { method: 'POST', body: JSON.stringify({ token }) }),
   assignment: () => request<StudyStatus>('/api/study/assignment', { method: 'POST', body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }) }),
   readiness: (sourceMode: SourceMode, ready = true, metrics: Record<string, unknown> = {}) => request<{ ready: boolean; sourceMode: SourceMode }>('/api/study/readiness', { method: 'POST', body: JSON.stringify({ sourceMode, ready, metrics }) }),
   start: (sourceMode: SourceMode) => request<StudyStatus>('/api/study/attempts', { method: 'POST', body: JSON.stringify({ sourceMode, idempotencyKey: crypto.randomUUID() }) }),

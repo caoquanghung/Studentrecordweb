@@ -41,7 +41,7 @@ Vercel's **Production deployment environment**, Next.js `NODE_ENV=production`, a
 
 ### 2.2 Add the keys and redirect configuration
 
-1. In Clerk Dashboard, select the intended application and instance. Enable email sign-in and email verification.
+1. In Clerk Dashboard, select the intended application and instance. Enable email sign-in and email verification. For invitation links (spec v1.3), also enable **Google** as a social connection so participants can sign in with Gmail, and keep **sign-up mode public** (not *Restricted*): a restricted instance only lets emails with a Clerk invitation create accounts, which blocks link participants.
 2. Copy both API keys from that same instance.
 3. In [Vercel project settings](https://vercel.com/coannoacs-projects/studentweb/settings/environment-variables), add the variables below to the intended environment.
 4. Configure the matching site/redirect settings in Clerk for the selected instance.

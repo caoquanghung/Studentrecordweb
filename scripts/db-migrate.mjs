@@ -81,7 +81,8 @@ if (command === 'verify') {
     FOREACH object_name IN ARRAY ARRAY[
       'app_users','invitations','participants','study_config','consents','combinations',
       'combination_versions','combination_videos','assignments','readiness_results',
-      'attempts','form_responses','telemetry_events','idempotency_keys','admin_audit_log'
+      'attempts','form_responses','telemetry_events','idempotency_keys','admin_audit_log',
+      'invitation_links'
     ] LOOP
       IF to_regclass('public.' || object_name) IS NULL THEN
         RAISE EXCEPTION 'Missing table: %', object_name;
@@ -98,6 +99,9 @@ if (command === 'verify') {
     END IF;
     IF to_regprocedure('complete_study_attempt(uuid,uuid,bigint,bigint)') IS NULL THEN
       RAISE EXCEPTION 'Missing complete_study_attempt';
+    END IF;
+    IF to_regprocedure('redeem_invitation_link(text,text)') IS NULL THEN
+      RAISE EXCEPTION 'Missing redeem_invitation_link';
     END IF;
   END $$;`]);
   console.log('Database schema verified.');

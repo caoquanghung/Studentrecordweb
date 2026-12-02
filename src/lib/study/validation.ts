@@ -1,11 +1,45 @@
 import { StudyError, requireObject, requireUuid } from '@/lib/study/errors';
-import type { SourceMode, TelemetryEvent } from '@/types/study';
+import { isWellFormedInvitationToken } from '@/lib/study/invitation-links';
+import type { InvitationLinkInput, SourceMode, TelemetryEvent } from '@/types/study';
 
 export function emailAddress(value: unknown) {
   if (typeof value !== 'string' || value.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
     throw new StudyError(422, 'INVALID_EMAIL', 'Enter a valid email address.');
   }
   return value.trim();
+}
+
+export function invitationToken(value: unknown) {
+  if (!isWellFormedInvitationToken(value)) {
+    throw new StudyError(404, 'INVITATION_LINK_INVALID', 'The invitation link is not valid.');
+  }
+  return value;
+}
+
+const MAX_INVITATION_LINK_USES = 100_000;
+
+/** Optional label, optional future expiry, optional positive use limit (BR-2.7). */
+export function invitationLinkInput(value: unknown, now = new Date()): InvitationLinkInput {
+  const body = requireObject(value);
+  const invalid = (message: string) => new StudyError(422, 'INVALID_INVITATION_LINK', message);
+  if (body.label != null && typeof body.label !== 'string') throw invalid('Label must be text.');
+  const label = typeof body.label === 'string' ? body.label.trim() : '';
+  if (label.length > 120) throw invalid('Label is too long.');
+  let expiresAt: string | null = null;
+  if (body.expiresAt != null && body.expiresAt !== '') {
+    const time = typeof body.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN;
+    if (!Number.isFinite(time) || time <= now.getTime()) throw invalid('Expiry must be a future date and time.');
+    expiresAt = new Date(time).toISOString();
+  }
+  let maxUses: number | null = null;
+  if (body.maxUses != null && body.maxUses !== '') {
+    const uses = Number(body.maxUses);
+    if (!Number.isSafeInteger(uses) || uses < 1 || uses > MAX_INVITATION_LINK_USES) {
+      throw invalid(`Use limit must be a whole number from 1 to ${MAX_INVITATION_LINK_USES}.`);
+    }
+    maxUses = uses;
+  }
+  return { label, expiresAt, maxUses };
 }
 
 export function sourceMode(value: unknown): SourceMode {

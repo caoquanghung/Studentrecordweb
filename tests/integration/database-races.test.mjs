@@ -149,3 +149,28 @@ test('serializes completion against invalidation with one terminal outcome', { s
     await cleanup(fixture);
   }
 });
+
+test('an invitation link with max_uses = 1 admits exactly one of two concurrent new emails', { skip: skipReason }, async () => {
+  const ready = await sql`SELECT to_regprocedure('redeem_invitation_link(text,text)') IS NOT NULL AS ready;`;
+  assert.equal(ready[0].ready, true, 'Apply migration 0002_invitation_links to the isolated test database first.');
+  const token = randomUUID();
+  const tokenHash = token.replaceAll('-', '').padEnd(64, '0');
+  const emails = [`link-a-${token}@example.invalid`, `link-b-${token}@example.invalid`];
+  const links = await sql`INSERT INTO invitation_links (token_hash, label, max_uses)
+    VALUES (${tokenHash}, 'db race', 1) RETURNING id;`;
+  try {
+    const results = await Promise.all(emails.map((email) => sql`SELECT redeem_invitation_link(${tokenHash}, ${email}) AS result;`));
+    const outcomes = results.map((rows) => rows[0].result);
+    assert.equal(outcomes.filter((result) => result.invitation).length, 1);
+    assert.deepEqual(outcomes.filter((result) => result.error).map((result) => result.error), ['INVITATION_LINK_EXHAUSTED']);
+    const counts = await sql`SELECT use_count FROM invitation_links WHERE id = ${links[0].id}::uuid;`;
+    assert.equal(counts[0].use_count, 1);
+    // Reopening by the admitted email is idempotent and consumes nothing.
+    const admitted = emails[outcomes.findIndex((result) => result.invitation)];
+    const again = await sql`SELECT redeem_invitation_link(${tokenHash}, ${admitted}) AS result;`;
+    assert.equal(again[0].result.existing, true);
+  } finally {
+    await sql`DELETE FROM invitations WHERE link_id = ${links[0].id}::uuid;`;
+    await sql`DELETE FROM invitation_links WHERE id = ${links[0].id}::uuid;`;
+  }
+});

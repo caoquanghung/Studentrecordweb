@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Icon } from '@/components/ui/Icon';
 import { AdminShell } from './AdminShell';
@@ -8,8 +8,8 @@ import styles from './AdminView.module.css';
 
 export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports';
 
-interface InvitationRow { id: string; email: string; status: string; deliveryStatus: string; createdAt: string | null; acceptedAt: string | null }
-interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; updatedAt: string }
+interface InvitationRow { id: string; email: string; status: string; deliveryStatus: string; source: string; createdAt: string | null; acceptedAt: string | null }
+interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; updatedAt: string }
 interface CombinationRow { id: string; title: string; targetQuota: number; completedCount: number; heldCount: number; enabled: boolean; version: number; videoCount: number }
 interface AdminData { mode: 'demo' | 'configured'; metrics: Record<string, number>; invitations: InvitationRow[]; participants: ParticipantRow[]; combinations: CombinationRow[] }
 
@@ -22,7 +22,7 @@ async function loadAdminData() {
 
 function Badge({ status }: { status: string }) {
   const variant = ['watching', 'active'].includes(status) ? styles.active : ['completed', 'accepted'].includes(status) ? styles.complete : styles.waiting;
-  const labels: Record<string, string> = { watching: 'Đang xem', active: 'Đang hoạt động', completed: 'Hoàn tất', accepted: 'Đã tham gia', reserved: 'Đang giữ suất', retry_required: 'Cần làm lại', pending: 'Đang chờ', sent: 'Đã gửi', send_failed: 'Gửi lỗi', failed: 'Gửi lỗi', unconfigured: 'Chưa cấu hình', demo: 'Demo' };
+  const labels: Record<string, string> = { watching: 'Đang xem', active: 'Đang hoạt động', completed: 'Hoàn tất', accepted: 'Đã tham gia', reserved: 'Đang giữ suất', retry_required: 'Cần làm lại', pending: 'Đang chờ', sent: 'Đã gửi', send_failed: 'Gửi lỗi', failed: 'Gửi lỗi', unconfigured: 'Chưa cấu hình', demo: 'Demo', link: 'Qua link', revoked: 'Đã thu hồi', expired: 'Hết hạn', exhausted: 'Hết lượt' };
   return <span className={`${styles.badge} ${variant}`}>{labels[status] ?? status}</span>;
 }
 
@@ -35,7 +35,7 @@ export function AdminView({ section }: { section: AdminSection }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => { void loadAdminData().then(setData).catch((cause) => setError((cause as Error).message)); }, []);
   const title = { overview: 'Tổng quan study', invitations: 'Quản lý lời mời', combinations: 'Combination và quota', participants: 'Người tham gia', exports: 'Xuất dữ liệu nghiên cứu' }[section];
-  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Chỉ email được mời và xác minh mới được tham gia study.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.' }[section];
+  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Người tham gia vào study bằng lời mời qua email hoặc bằng link tham gia; cả hai đều phải đăng nhập bằng email đã xác minh.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.' }[section];
   const active = section === 'overview' ? '/admin' : `/admin/${section}`;
   async function invite() {
     if (!email.trim()) return;
@@ -90,7 +90,7 @@ export function AdminView({ section }: { section: AdminSection }) {
     {error && <p className={styles.message}>{error}</p>}
     {!data && !error && <section className={styles.panel}><p className={styles.empty}>Đang tải dữ liệu quản trị…</p></section>}
     {data && section === 'overview' && <Overview data={data} />}
-    {data && section === 'invitations' && <><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Mời participant</h2><p>Lời mời không giữ trước quota.</p></div><div className={styles.toolbar}><input className={styles.input} type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="student@example.com" /><button className={styles.primary} type="button" disabled={busy || !email.trim()} onClick={() => void invite()}><Icon name="mail" size={15} />{busy ? 'Đang gửi…' : 'Gửi lời mời'}</button></div></div><InvitationTable rows={data.invitations} /></section></>}
+    {data && section === 'invitations' && <><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Mời participant</h2><p>Lời mời không giữ trước quota.</p></div><div className={styles.toolbar}><input className={styles.input} type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="student@example.com" /><button className={styles.primary} type="button" disabled={busy || !email.trim()} onClick={() => void invite()}><Icon name="mail" size={15} />{busy ? 'Đang gửi…' : 'Gửi lời mời'}</button></div></div><InvitationTable rows={data.invitations} /></section><InvitationLinksPanel onChange={() => void loadAdminData().then(setData)} /></>}
     {data && section === 'combinations' && <><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Tạo combination placeholder</h2><p>Placeholder mới luôn bị tạm ngưng cho đến khi pipeline cung cấp version có video hợp lệ; quota được bảo vệ bởi server.</p></div><div className={styles.toolbar}><input className={styles.input} value={combinationTitle} onChange={(event) => setCombinationTitle(event.target.value)} placeholder="Tên combination" /><input className={styles.select} type="number" min="0" value={combinationQuota} onChange={(event) => setCombinationQuota(event.target.value)} aria-label="Target quota" /><button className={styles.primary} type="button" disabled={busy || !combinationTitle.trim()} onClick={() => void createCombination()}>Tạo</button></div></div></section><CombinationTable rows={data.combinations} busy={busy} onPatch={(id, patch) => void patchCombination(id, patch)} /></>}
     {data && section === 'participants' && <ParticipantTable rows={data.participants} />}
     {data && section === 'exports' && <section className={styles.exportGrid}><article className={styles.exportCard}><Icon name="export" /><h2>CSV package</h2><p>Nhiều bảng dành cho phân tích: participant, assignment, questionnaire và telemetry hợp lệ. Dữ liệu nhận dạng được tách riêng.</p><button className={styles.primary} type="button" onClick={() => exportData('csv')}>Tải CSV package</button></article><article className={styles.exportCard}><Icon name="database" /><h2>JSON có cấu trúc</h2><p>Giữ quan hệ lồng nhau, phiên bản form/content/algorithm, timestamp và metadata của export.</p><button className={styles.primary} type="button" onClick={() => exportData('json')}>Tải JSON</button></article></section>}
@@ -102,8 +102,10 @@ function Overview({ data }: { data: AdminData }) {
   return <><section className={styles.metrics}>{metrics.map(([label, key]) => <article className={styles.metric} key={key}><span>{label}</span><strong>{data.metrics[key] ?? 0}</strong></article>)}</section><div className={styles.grid}><ParticipantTable rows={data.participants} compact /><CombinationTable rows={data.combinations} compact /></div></>;
 }
 
+function sourceLabel(source: string) { return source === 'link' ? 'Link tham gia' : 'Email'; }
+
 function InvitationTable({ rows }: { rows: InvitationRow[] }) {
-  return <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Email</th><th>Trạng thái</th><th>Tạo lúc</th><th>Đã tham gia</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><strong>{row.email}</strong></td><td><Badge status={row.status === 'accepted' ? 'accepted' : row.status === 'send_failed' ? 'send_failed' : row.deliveryStatus} /></td><td>{row.createdAt ? new Date(row.createdAt).toLocaleString('vi-VN') : '—'}</td><td>{row.acceptedAt ? new Date(row.acceptedAt).toLocaleString('vi-VN') : '—'}</td></tr>)}</tbody></table></div>;
+  return <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Email</th><th>Tham gia qua</th><th>Trạng thái</th><th>Tạo lúc</th><th>Đã tham gia</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><strong>{row.email}</strong></td><td>{sourceLabel(row.source)}</td><td><Badge status={row.status === 'accepted' ? 'accepted' : row.status === 'send_failed' ? 'send_failed' : row.deliveryStatus} /></td><td>{row.createdAt ? new Date(row.createdAt).toLocaleString('vi-VN') : '—'}</td><td>{row.acceptedAt ? new Date(row.acceptedAt).toLocaleString('vi-VN') : '—'}</td></tr>)}</tbody></table></div>;
 }
 
 function ParticipantTable({ rows, compact = false }: { rows: ParticipantRow[]; compact?: boolean }) {
@@ -115,9 +117,77 @@ function ParticipantTable({ rows, compact = false }: { rows: ParticipantRow[]; c
     && (!normalizedQuery || row.id.toLowerCase().includes(normalizedQuery) || row.email.toLowerCase().includes(normalizedQuery))
   ));
   const visible = compact ? filtered.slice(0, 8) : filtered;
-  return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} bản ghi</p></div>{!compact && <div className={styles.toolbar}><input className={styles.input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm email hoặc pID" /><select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">Tất cả trạng thái</option><option value="reserved">Giữ suất</option><option value="retry_required">Cần làm lại</option><option value="watching">Đang xem</option><option value="post_study">Post-study</option><option value="completed">Hoàn tất</option></select></div>}</div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Nguồn</th><th>Cập nhật</th></>}</tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td><Link href={`/admin/participants/${row.id}`}><strong>{row.id}</strong></Link><br/><span className={styles.muted}>{row.email}</span></td><td>{row.combination}</td><td><Badge status={row.status} /></td>{!compact && <><td>{row.sourceMode ?? '—'}</td><td>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}</tr>)}</tbody></table></div></section>;
+  return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} bản ghi</p></div>{!compact && <div className={styles.toolbar}><input className={styles.input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm email hoặc pID" /><select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">Tất cả trạng thái</option><option value="reserved">Giữ suất</option><option value="retry_required">Cần làm lại</option><option value="watching">Đang xem</option><option value="post_study">Post-study</option><option value="completed">Hoàn tất</option></select></div>}</div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Tham gia qua</th><th>Nguồn phát</th><th>Cập nhật</th></>}</tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td><Link href={`/admin/participants/${row.id}`}><strong>{row.id}</strong></Link><br/><span className={styles.muted}>{row.email}</span></td><td>{row.combination}</td><td><Badge status={row.status} /></td>{!compact && <><td>{sourceLabel(row.invitationSource)}</td><td>{row.sourceMode ?? '—'}</td><td>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}</tr>)}</tbody></table></div></section>;
 }
 
 function CombinationTable({ rows, compact = false, busy = false, onPatch }: { rows: CombinationRow[]; compact?: boolean; busy?: boolean; onPatch?: (id: string, patch: { targetQuota?: number; enabled?: boolean }) => void }) {
   return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Quota combinations' : 'Quản lý combinations'}</h2><p>Capacity được tính từ dữ liệu assignment hiện hành.</p></div></div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Combination</th><th>Quota</th><th>Đã hoàn tất</th><th>Đang giữ</th>{!compact && <><th>Target quota</th><th>Trạng thái</th></>}</tr></thead><tbody>{rows.map((row) => { const used = row.completedCount + row.heldCount; return <tr key={row.id}><td><strong>{row.title}</strong><br/><span className={styles.muted}>v{row.version} · {row.videoCount} video</span></td><td className={styles.capacity}><strong>{used} / {row.targetQuota}</strong><div className={styles.capacityTrack}><span style={{ width: `${Math.min(100, used / Math.max(1, row.targetQuota) * 100)}%` }} /></div></td><td>{row.completedCount}</td><td>{row.heldCount}</td>{!compact && <><td><input className={styles.select} type="number" min={used} defaultValue={row.targetQuota} disabled={busy} aria-label={`Quota ${row.title}`} onBlur={(event) => { const targetQuota = Number(event.target.value); if (Number.isSafeInteger(targetQuota) && targetQuota !== row.targetQuota) onPatch?.(row.id, { targetQuota }); }} /></td><td><button className={row.enabled ? styles.danger : styles.button} type="button" disabled={busy} onClick={() => onPatch?.(row.id, { enabled: !row.enabled })}>{row.enabled ? 'Tạm ngưng' : 'Kích hoạt'}</button></td></>}</tr>; })}</tbody></table></div></section>;
+}
+
+interface InvitationLinkRow { id: string; label: string; createdAt: string; expiresAt: string | null; maxUses: number | null; useCount: number; revokedAt: string | null; status: string }
+
+async function adminRequest<T>(url: string, init?: RequestInit) {
+  const response = await fetch(url, { cache: 'no-store', ...init, headers: init?.body ? { 'content-type': 'application/json' } : undefined });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error ?? 'Không thể hoàn tất yêu cầu.');
+  return (body.data ?? body) as T;
+}
+
+/** Shareable invitation links (BR-2.6–2.10). A link's URL is shown once: only its hash is stored. */
+function InvitationLinksPanel({ onChange }: { onChange: () => void }) {
+  const [links, setLinks] = useState<InvitationLinkRow[]>([]);
+  const [label, setLabel] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
+  const [maxUses, setMaxUses] = useState('');
+  const [created, setCreated] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const reload = useCallback(() => adminRequest<InvitationLinkRow[]>('/api/admin/invitation-links').then(setLinks), []);
+  useEffect(() => { void reload().catch((cause) => setError((cause as Error).message)); }, [reload]);
+  async function create() {
+    setBusy(true); setError(''); setCopied(false);
+    try {
+      const result = await adminRequest<{ link: InvitationLinkRow; token: string }>('/api/admin/invitation-links', {
+        method: 'POST',
+        body: JSON.stringify({ label, expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null, maxUses: maxUses || null }),
+      });
+      setCreated(`${window.location.origin}/join/${result.token}`);
+      setLabel(''); setExpiresAt(''); setMaxUses('');
+      await reload();
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function revoke(id: string) {
+    setBusy(true); setError('');
+    try {
+      await adminRequest(`/api/admin/invitation-links/${id}`, { method: 'PATCH', body: JSON.stringify({ revoked: true }) });
+      await reload();
+      onChange();
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function copy() {
+    await navigator.clipboard.writeText(created).then(() => setCopied(true)).catch(() => setCopied(false));
+  }
+  return <section className={styles.panel}>
+    <div className={styles.panelHeader}><div><h2>Link tham gia</h2><p>Ai có link và đăng nhập bằng email đã xác minh đều có thể tham gia. Link chỉ hiển thị một lần khi tạo.</p></div>
+      <div className={styles.toolbar}>
+        <input className={styles.input} value={label} maxLength={120} onChange={(event) => setLabel(event.target.value)} placeholder="Nhãn (vd: Lớp HCI 2026)" aria-label="Nhãn link" />
+        <input className={styles.input} type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} aria-label="Hết hạn lúc (không bắt buộc)" />
+        <input className={styles.select} type="number" min={1} value={maxUses} onChange={(event) => setMaxUses(event.target.value)} placeholder="Số lượt tối đa" aria-label="Số lượt tối đa (không bắt buộc)" />
+        <button className={styles.primary} type="button" disabled={busy} onClick={() => void create()}><Icon name="mail" size={15} />Tạo link</button>
+      </div>
+    </div>
+    {error && <p className={styles.muted} role="alert">{error}</p>}
+    {created && <div className={styles.toolbar} role="status"><input className={styles.input} readOnly value={created} aria-label="Link tham gia vừa tạo" onFocus={(event) => event.target.select()} /><button className={styles.button} type="button" onClick={() => void copy()}>{copied ? 'Đã copy' : 'Copy link'}</button><span className={styles.muted}>Hãy lưu link ngay: sau khi rời trang sẽ không xem lại được.</span></div>}
+    <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Nhãn</th><th>Trạng thái</th><th>Đã dùng</th><th>Hết hạn</th><th>Tạo lúc</th><th></th></tr></thead><tbody>{links.map((link) => <tr key={link.id}>
+      <td><strong>{link.label || '—'}</strong></td>
+      <td><Badge status={link.status} /></td>
+      <td>{link.useCount}{link.maxUses != null ? ` / ${link.maxUses}` : ''}</td>
+      <td>{link.expiresAt ? new Date(link.expiresAt).toLocaleString('vi-VN') : 'Không'}</td>
+      <td>{new Date(link.createdAt).toLocaleString('vi-VN')}</td>
+      <td>{link.status !== 'revoked' && <button className={styles.danger} type="button" disabled={busy} onClick={() => void revoke(link.id)}>Thu hồi</button>}</td>
+    </tr>)}</tbody></table></div>
+  </section>;
 }
