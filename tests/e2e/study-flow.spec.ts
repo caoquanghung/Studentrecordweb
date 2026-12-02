@@ -111,6 +111,33 @@ test('downloads the playlist into browser storage once and restores it after a r
   await expect(page.getByRole('button', { name: 'Tải video về trình duyệt' })).toHaveCount(0);
 });
 
+test('a fully stored package is reused without downloading it again', async ({ page }) => {
+  let videoRequests = 0;
+  await page.context().route('**/flower.mp4', async (route) => { videoRequests += 1; await route.continue(); });
+  await reachPreparation(page);
+  await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
+  await page.getByRole('button', { name: 'Tải video về trình duyệt' }).click();
+  await expect(page.getByText(/Đã tải và xác minh 2 video/)).toBeVisible({ timeout: 60_000 });
+  const afterDownload = videoRequests;
+  expect(afterDownload).toBeGreaterThan(0);
+
+  // Lose the completion record but keep the files in OPFS, as when a tab closes right after a download.
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('keyval-store');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const transaction = open.result.transaction('keyval', 'readwrite');
+      transaction.objectStore('keyval').delete('studentweb-local-package');
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    };
+  }));
+  await page.reload();
+  await expect(page.getByText(/Đã dùng lại 2 video lưu trên trình duyệt này/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Sẵn sàng', { exact: true })).toBeVisible();
+  expect(videoRequests).toBe(afterDownload);
+});
+
 test('an invalidated attempt can be retried from the invalid screen and after a reload', async ({ page }) => {
   // Regression: the study page used to show the invalid screen for good once the latest
   // attempt was invalid, even while the assignment was `retry_required` (BR-9.4).

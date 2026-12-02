@@ -129,6 +129,8 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
   const [packageUnavailable, setPackageUnavailable] = useState('');
   const [storedBytes, setStoredBytes] = useState(0);
   const [progress, setProgress] = useState<LocalPackageProgress | null>(null);
+  /** True while a complete stored package is re-verified on disk (no download). */
+  const [verifying, setVerifying] = useState(false);
   const [audioTested, setAudioTested] = useState(false);
   const [audioConfirmed, setAudioConfirmed] = useState(false);
   const [audioMessage, setAudioMessage] = useState('');
@@ -139,36 +141,70 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
   const participantId = status.participantId ?? '';
   const combinationId = combination?.id;
   const combinationVersion = combination?.version;
-  useEffect(() => {
-    if (!combinationId || combinationVersion == null || localPrepared) return;
-    let current = true;
-    restorePreparedPackage(participantId, combinationId, combinationVersion).then((restored) => {
-      if (!current || !restored) return;
+  /**
+   * Downloads the package, or resumes it. When every file is already stored, the worker only
+   * re-hashes the chunks on disk and sends no request, so stored data is never downloaded again.
+   */
+  const prepareLocal = useCallback(async (packageDescriptor: StudyPackageDescriptor, alreadyStored: number) => {
+    const controller = new AbortController();
+    downloadRef.current = controller;
+    const verifyOnly = alreadyStored >= packageDescriptor.totalBytes;
+    setBusy(true); setReady(false); setVerifying(verifyOnly);
+    setMessage(verifyOnly ? 'Video đã có sẵn trên trình duyệt này; đang kiểm tra lại, không cần tải lại…' : '');
+    try {
+      setProgress({ bytes: alreadyStored, totalBytes: packageDescriptor.totalBytes, videoNumber: 1, videoCount: packageDescriptor.videos.length });
+      const evidence = await prepareLocalPackage(packageDescriptor, { onProgress: setProgress, signal: controller.signal });
+      await studyClient.readiness('zip', true, { ...evidence });
       setLocalPrepared(true);
       setSource('zip');
       setReady(true);
-      setMessage(LOCAL_ALREADY_PREPARED);
-    }).catch(() => undefined);
-    return () => { current = false; };
-  }, [participantId, combinationId, combinationVersion, localPrepared]);
+      setStoredBytes(evidence.storedBytes);
+      setMessage(verifyOnly
+        ? `Đã dùng lại ${evidence.videoCount} video lưu trên trình duyệt này (${megabytes(evidence.storedBytes)}) sau khi kiểm tra lại; không tải lại.`
+        : `Đã tải và xác minh ${evidence.videoCount} video (${megabytes(evidence.storedBytes)}). Video sẽ phát từ trình duyệt này.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Không thể tải video về trình duyệt.');
+      setStoredBytes(await storedPackageBytes(packageDescriptor).catch(() => 0));
+    } finally {
+      downloadRef.current = null;
+      setBusy(false); setProgress(null); setVerifying(false);
+    }
+  }, []);
+  // Reuse before download: restore the package recorded as complete; otherwise, if every file is
+  // still stored (for example the completion record was lost), verify it on disk automatically.
   useEffect(() => {
-    if (!assignment) return;
+    if (!assignment || !combinationId || combinationVersion == null) return;
     let current = true;
-    studyClient.package()
-      .then(async (value) => {
-        if (!current) return;
-        setDescriptor(value);
-        setPackageUnavailable('');
-        const stored = await storedPackageBytes(value).catch(() => 0);
-        if (current) setStoredBytes(stored);
-      })
-      .catch((error: unknown) => {
+    void (async () => {
+      const restored = hasPreparedPackage(participantId, combinationId, combinationVersion)
+        || await restorePreparedPackage(participantId, combinationId, combinationVersion).catch(() => false);
+      if (!current) return;
+      if (restored) {
+        setLocalPrepared(true);
+        setSource('zip');
+        setReady(true);
+        setMessage(LOCAL_ALREADY_PREPARED);
+      }
+      let value: StudyPackageDescriptor;
+      try {
+        value = await studyClient.package();
+      } catch (error) {
         if (!current) return;
         setDescriptor(null);
         setPackageUnavailable(error instanceof StudyApiError && error.code === 'PACKAGE_UNAVAILABLE' ? error.message : '');
-      });
+        return;
+      }
+      if (!current) return;
+      setDescriptor(value);
+      setPackageUnavailable('');
+      if (restored) { setStoredBytes(value.totalBytes); return; }
+      const stored = await storedPackageBytes(value).catch(() => 0);
+      if (!current) return;
+      setStoredBytes(stored);
+      if (stored >= value.totalBytes) await prepareLocal(value, stored);
+    })();
     return () => { current = false; };
-  }, [assignment]);
+  }, [assignment, participantId, combinationId, combinationVersion, prepareLocal]);
   useEffect(() => () => downloadRef.current?.abort(), []);
   if (!combination || !assignment) return null;
   const totalDuration = combination.videos.reduce((sum, video) => sum + video.durationSeconds, 0);
@@ -185,25 +221,12 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
     finally { setBusy(false); }
   }
   async function downloadLocalPackage() {
-    const controller = new AbortController();
-    downloadRef.current = controller;
-    setBusy(true); setReady(false); setMessage('');
     try {
       const packageDescriptor = descriptor ?? await studyClient.package();
       setDescriptor(packageDescriptor);
-      setProgress({ bytes: storedBytes, totalBytes: packageDescriptor.totalBytes, videoNumber: 1, videoCount: packageDescriptor.videos.length });
-      const evidence = await prepareLocalPackage(packageDescriptor, { onProgress: setProgress, signal: controller.signal });
-      await studyClient.readiness('zip', true, { ...evidence });
-      setLocalPrepared(true);
-      setReady(true);
-      setStoredBytes(evidence.storedBytes);
-      setMessage(`Đã tải và xác minh ${evidence.videoCount} video (${megabytes(evidence.storedBytes)}). Video sẽ phát từ trình duyệt này.`);
+      await prepareLocal(packageDescriptor, storedBytes);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể tải video về trình duyệt.');
-      if (descriptor) setStoredBytes(await storedPackageBytes(descriptor).catch(() => 0));
-    } finally {
-      downloadRef.current = null;
-      setBusy(false); setProgress(null);
     }
   }
   async function playAudioTest() {
@@ -252,11 +275,11 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
             : !localSupported
               ? <p className={styles.hint}>Trình duyệt này không hỗ trợ lưu video. Hãy dùng bản mới của Chrome, Edge, Firefox hoặc Safari, hoặc chọn streaming.</p>
               : <p className={styles.hint}>{descriptor ? `Dung lượng: ${megabytes(descriptor.totalBytes)}. ` : ''}Video chỉ tải một lần và được giữ trên trình duyệt này, kể cả khi tải lại trang, cho đến khi bạn hoàn tất study. Nếu mạng bị ngắt, phần đã tải được giữ lại để tải tiếp.</p>}
-          {progress && <div className={styles.downloadProgress} aria-live="polite"><progress max={progress.totalBytes} value={progress.bytes} /><span>Đang tải video {progress.videoNumber}/{progress.videoCount} · {megabytes(progress.bytes)} / {megabytes(progress.totalBytes)}</span></div>}
+          {progress && <div className={styles.downloadProgress} aria-live="polite"><progress max={progress.totalBytes} value={progress.bytes} /><span>{verifying ? 'Đang kiểm tra video đã lưu' : 'Đang tải video'} {progress.videoNumber}/{progress.videoCount} · {megabytes(progress.bytes)} / {megabytes(progress.totalBytes)}</span></div>}
           {!localPrepared && localSupported && !packageUnavailable && <div className={participantStyles.actions}>
             {busy
               ? <button className={participantStyles.secondary} type="button" onClick={() => downloadRef.current?.abort()}>Dừng tải</button>
-              : <button className={participantStyles.primary} type="button" disabled={!descriptor} onClick={() => void downloadLocalPackage()}>{storedBytes > 0 ? `Tiếp tục tải (đã có ${megabytes(storedBytes)})` : 'Tải video về trình duyệt'}</button>}
+              : <button className={participantStyles.primary} type="button" disabled={!descriptor} onClick={() => void downloadLocalPackage()}>{descriptor && storedBytes >= descriptor.totalBytes ? 'Kiểm tra video đã lưu' : storedBytes > 0 ? `Tiếp tục tải (đã có ${megabytes(storedBytes)})` : 'Tải video về trình duyệt'}</button>}
           </div>}
         </>}
         {source === 'stream' && <button className={participantStyles.secondary} type="button" disabled={busy} onClick={() => void runStreamingReadiness()}>{busy ? 'Đang kiểm tra…' : 'Kiểm tra khả năng streaming'}</button>}
