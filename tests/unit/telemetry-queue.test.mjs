@@ -29,6 +29,7 @@ function fixture(acceptedThrough = Number.MAX_SAFE_INTEGER) {
           get: async (key) => store.get(key),
           set: async (key, value) => { store.set(key, value); },
           del: async (key) => { store.delete(key); },
+          keys: async () => [...store.keys()],
         };
       }
       if (name === './client') {
@@ -140,4 +141,14 @@ test('flushAllTelemetry stops instead of looping when the server accepts nothing
   await api.enqueueTelemetry('attempt-stuck', event('a', 1));
   await assert.rejects(() => api.flushAllTelemetry('attempt-stuck', 1), /no progress/);
   assert.equal(sent.length, 1);
+});
+
+test('a new attempt purges queues left by earlier attempts and keeps its own', async () => {
+  const { api, store } = fixture();
+  await api.enqueueTelemetry('old-attempt', event('e-1', 1));
+  await api.enqueueTelemetry('older-attempt', event('e-2', 1));
+  await api.enqueueTelemetry('new-attempt', event('e-3', 1));
+  store.set('studentweb-local-package', { keep: true });
+  await api.purgeOtherTelemetryQueues('new-attempt');
+  assert.deepEqual([...store.keys()].sort(), ['studentweb-local-package', 'studentweb-telemetry-new-attempt']);
 });

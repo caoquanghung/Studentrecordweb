@@ -1,10 +1,11 @@
 'use client';
 
-import { del, get, set } from 'idb-keyval';
+import { del, get, keys, set } from 'idb-keyval';
 import type { TelemetryEvent } from '@/types/study';
 import { studyClient } from './client';
 
-const queueKey = (attemptId: string) => `studentweb-telemetry-${attemptId}`;
+const QUEUE_PREFIX = 'studentweb-telemetry-';
+const queueKey = (attemptId: string) => `${QUEUE_PREFIX}${attemptId}`;
 const queueLocks = new Map<string, Promise<void>>();
 
 async function serialized<T>(attemptId: string, operation: () => Promise<T>) {
@@ -59,6 +60,19 @@ export async function flushTelemetry(attemptId: string, controlVersion: number) 
 
 export async function purgeTelemetryQueue(attemptId: string) {
   return serialized(attemptId, () => del(queueKey(attemptId)));
+}
+
+/**
+ * Deletes queues of every other attempt. A new attempt makes all earlier ones final
+ * (invalid or superseded), so their unsent events must never be sent; this also removes
+ * queues whose purge was cut short, for example by closing the tab during invalidation.
+ */
+export async function purgeOtherTelemetryQueues(currentAttemptId: string) {
+  const stored = await keys();
+  await Promise.all(stored
+    .filter((key): key is string => typeof key === 'string' && key.startsWith(QUEUE_PREFIX)
+      && key !== queueKey(currentAttemptId))
+    .map((key) => purgeTelemetryQueue(key.slice(QUEUE_PREFIX.length))));
 }
 
 /**

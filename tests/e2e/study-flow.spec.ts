@@ -110,3 +110,36 @@ test('downloads the playlist into browser storage once and restores it after a r
   await expect(page.getByText(/Video đã được tải về và xác minh trên trình duyệt này/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Tải video về trình duyệt' })).toHaveCount(0);
 });
+
+test('an invalidated attempt can be retried from the invalid screen and after a reload', async ({ page }) => {
+  // Regression: the study page used to show the invalid screen for good once the latest
+  // attempt was invalid, even while the assignment was `retry_required` (BR-9.4).
+  async function startAttempt() {
+    await page.getByLabel(/Tôi đã đóng các ứng dụng gây xao nhãng/).check();
+    await page.getByRole('button', { name: /Bắt đầu study/ }).click();
+    await expect(page.getByText(/Bài 1 \/ 2/)).toBeVisible({ timeout: 20_000 });
+  }
+  await reachPreparation(page);
+  await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
+  await page.getByRole('button', { name: 'Tải video về trình duyệt' }).click();
+  await expect(page.getByText(/Đã tải và xác minh 2 video/)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Phát âm thử' }).click();
+  await page.getByLabel('Tôi nghe rõ âm thử ở mức âm lượng phù hợp.').check();
+  await page.getByRole('link', { name: /Tiếp tục đến màn hình study/ }).click();
+
+  await startAttempt();
+  await page.evaluate(() => document.exitFullscreen());
+  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible();
+  await expect(page.getByText('Bạn vẫn giữ suất')).toBeVisible();
+  await page.getByRole('button', { name: 'Xem lại từ đầu' }).click();
+  await expect(page.getByRole('heading', { name: 'Sẵn sàng bắt đầu study?' })).toBeVisible();
+  await expect(page.getByText(/Lần xem trước không hợp lệ/)).toBeVisible();
+  await startAttempt();
+
+  await page.evaluate(() => document.exitFullscreen());
+  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Sẵn sàng bắt đầu study?' })).toBeVisible();
+  await startAttempt();
+  await expect(page.getByText('Video lưu trên trình duyệt')).toBeVisible();
+});

@@ -10,6 +10,7 @@ import {
   enqueueTelemetry,
   flushAllTelemetry,
   flushTelemetry,
+  purgeOtherTelemetryQueues,
   purgeTelemetryQueue,
 } from '@/lib/study/telemetry-client';
 import {
@@ -76,6 +77,8 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** Set when this page opens on an assignment whose previous attempt was invalidated (BR-9.4). */
+  const [retrying, setRetrying] = useState(false);
   const [videoIndex, setVideoIndex] = useState(0);
   const [progress, setProgress] = useState(0);
 
@@ -168,7 +171,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
         transition('error');
         return;
       }
-      transition(next.attempt?.status === 'invalid' ? 'invalid' : 'ready');
+      // An invalid latest attempt does not end the assignment: while it is `retry_required`
+      // (deadline not passed, BR-9.4) the participant starts a new attempt from the beginning.
+      // Only a non-retryable invalid attempt keeps showing the invalid screen.
+      const retryable = next.assignment.status === 'retry_required';
+      setRetrying(next.attempt?.status === 'invalid' && retryable);
+      transition(next.attempt?.status === 'invalid' && !retryable ? 'invalid' : 'ready');
     }).catch((cause) => {
       if (!current) return;
       setError(cause instanceof Error ? cause.message : 'Không thể tải phiên study.');
@@ -314,6 +322,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       setStatus(next);
       armedRef.current = true;
       transition('watching');
+      await purgeOtherTelemetryQueues(next.attempt.id).catch(() => undefined);
       await enqueueTelemetry(next.attempt.id, createEvent('attempt_started', {
         sourceMode: initialSourceMode,
         viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -481,10 +490,13 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       {retryAssignment && status
         ? <p className={styles.reservation}><span>Bạn vẫn giữ suất và có thể xem lại toàn bộ playlist trong</span><Countdown key={retryAssignment.reservationExpiresAt} className={styles.countdown} expiresAt={retryAssignment.reservationExpiresAt} serverTime={status.serverTime} /></p>
         : status?.assignment?.status === 'released' && <p>Thời hạn giữ suất đã hết nên suất đã được trả lại. Hãy quay lại trang chính để nhận playlist mới.</p>}
-      <Link href="/">Quay lại và kiểm tra suất</Link></div></div>;
+      {retryAssignment
+        ? <><button className={styles.start} type="button" onClick={() => window.location.reload()}><Icon name="play" /> Xem lại từ đầu</button><Link className={styles.back} href="/">Quay lại trang chuẩn bị</Link></>
+        : <Link href="/">Quay lại và kiểm tra suất</Link>}</div></div>;
   }
   if (phase === 'ready') return <div className={styles.readyShell}><section className={styles.readyCard}><header className={styles.readyHeader}><span>Xác nhận cuối cùng</span><h1>Sẵn sàng bắt đầu study?</h1><p>Từ thời điểm bấm nút bên dưới đến khi khảo sát cuối được gửi thành công, phiên phải diễn ra liên tục.</p></header><div className={styles.readyBody}>
     <ul className={styles.ruleList}><li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×.</li><li className={styles.rule}><Icon name="check" /> Không chuyển tab, thu nhỏ, tải lại hoặc thoát toàn màn hình.</li><li className={styles.rule}><Icon name="check" /> Không pause, tua, bỏ qua hoặc thay đổi tốc độ.</li><li className={styles.rule}><Icon name="check" /> Sự cố kỹ thuật cũng yêu cầu xem lại playlist từ đầu.</li></ul>
+    {retrying && <p className={styles.reservation}><span>Lần xem trước không hợp lệ nên dữ liệu xem của lần đó đã bị xóa. Lần này bạn xem lại playlist từ video đầu tiên.</span></p>}
     <label className={styles.confirm}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.</span></label>
     {status?.assignment && ['reserved', 'retry_required'].includes(status.assignment.status) && <div className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={status.assignment.reservationExpiresAt} className={styles.countdown} expiresAt={status.assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={markReservationExpired} /></div>}
     {reservationExpired && <p className={styles.error}>Đã hết thời hạn giữ suất. Hãy quay lại trang chính để nhận playlist mới.</p>}
@@ -521,7 +533,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       onRateChange={(event) => { if (armedRef.current && event.currentTarget.playbackRate !== 1) void invalidate('rate-changed'); }}
       onWaiting={() => bufferingStarted(currentVideo.id)}
       onPlaying={() => playing(currentVideo.id)}
-      onError={() => void invalidate('media-error')}
+      onError={(event) => {
+        // Kept in the console for support: MediaError code 2 = network, 3 = decode, 4 = source not supported.
+        const mediaError = event.currentTarget.error;
+        console.warn(`Video error ${mediaError?.code ?? '?'}: ${mediaError?.message ?? ''}`);
+        void invalidate('media-error');
+      }}
       onEnded={() => void ended()}
     />{nextVideo && nextSource && <video
       key={nextVideo.id}
