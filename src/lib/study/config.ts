@@ -110,6 +110,11 @@ export function getDriveApiKey() {
   return process.env.GOOGLE_DRIVE_API_KEY?.trim() || null;
 }
 
+/** Drive folder whose videos admins can turn into counterbalanced designs (BR-15.8). */
+export function getDriveMediaFolderId() {
+  return process.env.GOOGLE_DRIVE_MEDIA_FOLDER_ID?.trim() || null;
+}
+
 export function isClerkConfigured() {
   return Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.CLERK_SECRET_KEY);
 }

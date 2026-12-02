@@ -110,6 +110,9 @@ if (command === 'verify') {
       WHERE table_schema = 'public' AND table_name = 'combination_videos' AND column_name = 'media_provider') THEN
       RAISE EXCEPTION 'Missing combination_videos.media_provider';
     END IF;
+    IF to_regclass('public.counterbalance_designs') IS NULL THEN
+      RAISE EXCEPTION 'Missing counterbalance_designs';
+    END IF;
   END $$;`]);
   console.log('Database schema verified.');
   process.exit(0);

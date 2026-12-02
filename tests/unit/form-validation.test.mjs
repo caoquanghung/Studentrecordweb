@@ -42,6 +42,8 @@ vm.runInNewContext(source, {
   require(name) {
     if (name === '@/lib/study/errors') return { StudyError, requireObject, requireUuid };
     if (name === '@/lib/study/invitation-links') return { isWellFormedInvitationToken: (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) };
+    if (name === '@/lib/study/counterbalance') return { MIN_DESIGN_VIDEOS: 2, MAX_DESIGN_VIDEOS: 5, MAX_EXPECTED_PARTICIPANTS: 100_000 };
+    if (name === '@/lib/study/media-source') return { isDriveFileId: (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{10,200}$/.test(value) };
     throw new Error(`Unexpected dependency: ${name}`);
   },
 });

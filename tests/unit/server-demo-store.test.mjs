@@ -50,6 +50,17 @@ function loadPackageDescriptor() {
   return exported.exports;
 }
 
+const counterbalanceSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/counterbalance.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadCounterbalance() {
+  const exported = { exports: {} };
+  vm.runInNewContext(counterbalanceSource, { module: exported, exports: exported.exports, crypto, TextEncoder, Uint8Array, Array, String, Math, Number });
+  return exported.exports;
+}
+
 const reservationSource = ts.transpileModule(
   readFileSync(new URL('../../src/lib/study/reservation-policy.ts', import.meta.url), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -111,6 +122,7 @@ function fixture() {
       if (name === '@/lib/study/invitation-links') return loadLinks();
       if (name === '@/lib/study/reservation-policy') return loadReservationPolicy();
       if (name === '@/lib/study/package-descriptor') return loadPackageDescriptor();
+      if (name === '@/lib/study/counterbalance') return loadCounterbalance();
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
@@ -361,4 +373,32 @@ test('local package descriptor v2 carries exact sizes and chunk digests; readine
     expectCode('READINESS_EVIDENCE_INVALID'),
   );
   assert.equal(api.demoReadiness(email, 'zip', { packageId: descriptor.packageId, videoCount: 2 }).status, 'passed');
+});
+
+test('a generated counterbalanced design is assigned like any combination and packaged with MD5 integrity', async () => {
+  const api = fixture();
+  const folder = api.demoDriveVideos();
+  assert.equal(folder.videos.length, 4);
+  const [a, b, c] = folder.videos.map((video) => video.fileId);
+  await assert.rejects(() => api.demoGenerateDesign({ fileIds: [a], expectedParticipants: 6, title: 'Set' }), expectCode('INVALID_DESIGN'));
+  await assert.rejects(() => api.demoGenerateDesign({ fileIds: [a, 'unknown-file-id'], expectedParticipants: 6, title: 'Set' }), expectCode('INVALID_DESIGN'));
+  const before = api.demoAdminCombinations().filter((item) => item.enabled).length;
+  const design = await api.demoGenerateDesign({ fileIds: [a, b, c], expectedParticipants: 13, title: 'Set' });
+  assert.equal(design.groupCount, 6);
+  assert.equal(design.quotaPerGroup, 3);
+  const combinations = api.demoAdminCombinations();
+  assert.equal(combinations.filter((item) => item.enabled).length, before + 6, 'existing combinations stay enabled');
+  const generated = combinations.filter((item) => design.combinationIds.includes(item.id));
+  assert.deepEqual(generated.map((item) => item.title.split(': ')[1]), ['A→B→C', 'A→C→B', 'B→A→C', 'B→C→A', 'C→A→B', 'C→B→A']);
+  assert.equal(new Set(generated.flatMap((item) => item.videos.map((video) => video.id))).size, 3, 'one video ID per Drive file');
+
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  const assignment = api.demoAssign(email);
+  assert.ok(design.combinationIds.includes(assignment.combinationId), 'least-assigned prefers the empty generated groups');
+  const descriptor = api.demoPackage(email);
+  assert.equal(descriptor.videos.length, 3);
+  assert.ok(descriptor.videos.every((video) => video.integrity.algorithm === 'md5' && video.integrity.md5 === 'a2b96faeb02581770a4736f61bd3b6b7'));
+  assert.equal(api.demoAdminExport().counterbalanceDesigns.length, 1);
 });

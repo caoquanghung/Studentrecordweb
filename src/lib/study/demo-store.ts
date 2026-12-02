@@ -15,11 +15,37 @@ import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import { invitationLinkRejection, invitationLinkStatus } from '@/lib/study/invitation-links';
 import { retryDeadline } from '@/lib/study/reservation-policy';
 import { buildPackageDescriptor } from '@/lib/study/package-descriptor';
+import {
+  buildDesignCombinations,
+  planCounterbalancedDesign,
+  stableVideoId,
+  titleFromFileName,
+  videoLabel,
+  type DesignVideo,
+} from '@/lib/study/counterbalance';
 
 /**
  * Exact size and `sha256-chunks-v1` digest (one 8 MiB chunk) of the CC0 demo video
  * (MDN `flower.mp4`, 5 s), so demo mode exercises real local-package verification.
  */
+const DEMO_VIDEO_URL = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4';
+/** Whole-file MD5 of the demo video, as Drive would report it for the same file. */
+const DEMO_VIDEO_MD5 = 'a2b96faeb02581770a4736f61bd3b6b7';
+
+/** A fake Drive media folder: four "lectures", all backed by the CC0 demo video (5 s). */
+const DEMO_DRIVE_VIDEOS = ['Bai giang A', 'Bai giang B', 'Bai giang C', 'Bai giang D'].map((name, index) => ({
+  fileId: `demo-drive-video-${index + 1}`,
+  name: `${name}.mp4`,
+  mimeType: 'video/mp4',
+  sizeBytes: 1_128_375,
+  md5: DEMO_VIDEO_MD5,
+  durationSeconds: 5,
+  modifiedTime: '2026-12-02T00:00:00.000Z',
+  ready: true,
+  issue: null,
+  parents: ['demo-drive-folder'],
+}));
+
 const DEMO_MEDIA = {
   sizeBytes: 1_128_375,
   integrity: {
@@ -62,6 +88,10 @@ interface DemoState {
   invitationLinks: DemoInvitationLink[];
   participants: Map<string, DemoParticipant>;
   combinations: Combination[];
+  /** Generated counterbalanced designs (BR-15.9); optional so state from before survives hot reload. */
+  designs?: Array<Record<string, unknown>>;
+  /** Integrity of generated videos by video ID; other demo videos use DEMO_MEDIA. */
+  mediaIntegrity?: Record<string, { algorithm: 'md5'; md5: string }>;
 }
 
 const demoCombinations: Combination[] = [
@@ -262,7 +292,8 @@ export function demoPackage(email: string) {
     videos: combination.videos.map((video) => ({
       videoId: video.id, sequence: video.sequence, title: video.title, url: video.storageUrl,
       mimeType: video.mimeType, durationSeconds: video.durationSeconds,
-      sizeBytes: DEMO_MEDIA.sizeBytes, integrity: DEMO_MEDIA.integrity,
+      sizeBytes: video.sizeBytes ?? DEMO_MEDIA.sizeBytes,
+      integrity: state.mediaIntegrity?.[video.id] ?? DEMO_MEDIA.integrity,
     })),
   });
   if (!descriptor) throw new StudyError(409, 'PACKAGE_UNAVAILABLE', 'The demo package is incomplete.');
@@ -518,6 +549,50 @@ export function demoAdminUpdateCombination(id: string, patch: Partial<Pick<Combi
   Object.assign(combination, patch);
   return clone(combination);
 }
+export function demoDriveVideos() {
+  return clone({ folderId: 'demo-drive-folder', videos: DEMO_DRIVE_VIDEOS });
+}
+
+/** Same rules as `adminGenerateCounterbalancedDesign`, stored in memory with URL sources. */
+export async function demoGenerateDesign(input: { fileIds: string[]; expectedParticipants: number; title: string }) {
+  const planned = planCounterbalancedDesign(input.fileIds.length, input.expectedParticipants);
+  if (!planned.ok) throw new StudyError(422, 'INVALID_DESIGN', `Invalid design: ${planned.error}.`);
+  const videos: DesignVideo[] = [];
+  for (const [index, fileId] of input.fileIds.entries()) {
+    const video = DEMO_DRIVE_VIDEOS.find((item) => item.fileId === fileId);
+    if (!video) throw new StudyError(422, 'INVALID_DESIGN', `Drive file ${fileId} is not in the media folder.`);
+    videos.push({
+      label: videoLabel(index), videoId: await stableVideoId(`gdrive:${fileId}`), name: video.name,
+      title: titleFromFileName(video.name), provider: 'url', fileId, url: DEMO_VIDEO_URL,
+      mimeType: video.mimeType, sizeBytes: video.sizeBytes, durationSeconds: video.durationSeconds, md5: video.md5,
+    });
+  }
+  const designId = crypto.randomUUID();
+  const combinations = buildDesignCombinations({
+    designId, title: input.title, plan: planned.plan, videos, newId: () => crypto.randomUUID(),
+  });
+  state.mediaIntegrity ??= {};
+  for (const video of videos) state.mediaIntegrity[video.videoId] = { algorithm: 'md5', md5: video.md5 };
+  state.combinations.push(...combinations.map((combination): Combination => ({
+    id: combination.id, title: combination.title, description: combination.description, version: 1,
+    targetQuota: combination.quota, completedCount: 0, heldCount: 0, enabled: true,
+    videos: combination.videos.map((video) => ({
+      id: video.videoId, title: video.title, sequence: video.sequence, durationSeconds: video.durationSeconds,
+      storageUrl: DEMO_VIDEO_URL, mimeType: video.mimeType, sizeBytes: video.sizeBytes,
+    })),
+  })));
+  (state.designs ??= []).push({
+    id: designId, title: input.title, videoCount: planned.plan.videoCount, groupCount: planned.plan.groupCount,
+    expectedParticipants: planned.plan.expectedParticipants, quotaPerGroup: planned.plan.quotaPerGroup, videos,
+  });
+  return {
+    designId,
+    groupCount: planned.plan.groupCount,
+    quotaPerGroup: planned.plan.quotaPerGroup,
+    combinationIds: combinations.map((combination) => combination.id),
+  };
+}
+
 export function demoAdminParticipants() {
   return [...state.participants.values()].map((item) => ({
     id: item.id, email: item.email, consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
@@ -554,6 +629,7 @@ export function demoAdminExport() {
     ].filter(Boolean)),
     telemetry: values.flatMap((item) => item.telemetry),
     combinations: state.combinations,
+    counterbalanceDesigns: state.designs ?? [],
   });
 }
 export function demoCleanup() {

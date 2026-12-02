@@ -100,3 +100,12 @@ test('legacy 4 MiB chunk integrity from earlier imports stays valid; digests are
   assert.equal(descriptor.videos[0].integrity.chunkSizeBytes, 4_194_304);
   assert.match(descriptor.videos[0].integrity.orderedChunkDigests[0], /^[0-9a-f]{64}$/);
 });
+
+test('whole-file MD5 integrity from Drive is accepted and normalized; malformed MD5 is not', () => {
+  const md5 = { algorithm: 'md5', md5: 'A2B96FAEB02581770A4736F61BD3B6B7' };
+  const descriptor = packages.buildPackageDescriptor({ ...base, videos: [video(0, 1_128_375, { integrity: md5 })] });
+  assert.equal(JSON.stringify(descriptor.videos[0].integrity), JSON.stringify({ algorithm: 'md5', md5: 'a2b96faeb02581770a4736f61bd3b6b7' }));
+  for (const bad of ['', 'xyz', 'a'.repeat(31), 'g'.repeat(32), null]) {
+    assert.equal(packages.buildPackageDescriptor({ ...base, videos: [video(0, 100, { integrity: { algorithm: 'md5', md5: bad } })] }), null);
+  }
+});

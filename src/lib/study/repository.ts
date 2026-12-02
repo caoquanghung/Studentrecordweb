@@ -3,13 +3,22 @@ import 'server-only';
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
 import type { AuthContext, SessionContext } from '@/lib/auth';
-import { getDriveApiKey, getStudyConfig } from '@/lib/study/config';
+import { getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
 import { generateInvitationToken, hashInvitationToken, invitationLinkStatus } from '@/lib/study/invitation-links';
 import { isMediaProvider, resolveMediaUrl } from '@/lib/study/media-source';
 import { buildPackageDescriptor } from '@/lib/study/package-descriptor';
+import {
+  buildDesignCombinations,
+  planCounterbalancedDesign,
+  stableVideoId,
+  titleFromFileName,
+  videoLabel,
+  type DesignVideo,
+} from '@/lib/study/counterbalance';
+import { listDriveFolderVideos } from '@/lib/study/drive';
 import * as demo from '@/lib/study/demo-store';
 import type {
   Assignment,
@@ -771,6 +780,112 @@ export async function adminUpdateCombination(context: AuthContext, id: string, p
   return dbCombination(id);
 }
 
+function requireDriveConfig() {
+  const apiKey = getDriveApiKey();
+  const folderId = getDriveMediaFolderId();
+  if (!apiKey || !folderId) {
+    throw new StudyError(503, 'DRIVE_NOT_CONFIGURED', 'GOOGLE_DRIVE_API_KEY and GOOGLE_DRIVE_MEDIA_FOLDER_ID are required.');
+  }
+  return { apiKey, folderId };
+}
+
+/** Videos in the Drive media folder, for the design generator (BR-15.8). Metadata only. */
+export async function adminDriveVideos(context: AuthContext, origin: string) {
+  if (context.demo) return demo.demoDriveVideos();
+  const { apiKey, folderId } = requireDriveConfig();
+  return { folderId, videos: await listDriveFolderVideos(folderId, apiKey, origin) };
+}
+
+/**
+ * Creates a full counterbalanced design (BR-15.9–15.11): k! enabled combinations, one per
+ * ordering of the picked videos, each with quota ⌈M / k!⌉, in one transaction. Other
+ * combinations are left as they are; the admin disables them manually (owner 2026-12-02).
+ */
+export async function adminGenerateCounterbalancedDesign(
+  context: AuthContext,
+  input: { fileIds: string[]; expectedParticipants: number; title: string },
+  origin: string,
+) {
+  if (context.demo) return demo.demoGenerateDesign(input);
+  const planned = planCounterbalancedDesign(input.fileIds.length, input.expectedParticipants);
+  if (!planned.ok) throw new StudyError(422, 'INVALID_DESIGN', `Invalid design: ${planned.error}.`);
+  const { apiKey, folderId } = requireDriveConfig();
+  // Selected videos must still be in the media folder; their metadata comes from that listing.
+  const folder = new Map((await listDriveFolderVideos(folderId, apiKey, origin)).map((video) => [video.fileId, video]));
+  const videos: DesignVideo[] = [];
+  for (const [index, fileId] of input.fileIds.entries()) {
+    const video = folder.get(fileId);
+    if (!video) throw new StudyError(422, 'INVALID_DESIGN', `Drive file ${fileId} is not in the media folder.`);
+    if (!video.ready || video.sizeBytes == null || !video.md5 || video.durationSeconds == null) {
+      throw new StudyError(409, 'DRIVE_VIDEO_NOT_READY', `Drive has not finished processing ${video.name}.`);
+    }
+    videos.push({
+      label: videoLabel(index),
+      videoId: await stableVideoId(`gdrive:${fileId}`),
+      name: video.name,
+      title: titleFromFileName(video.name),
+      provider: 'gdrive',
+      fileId,
+      url: null,
+      mimeType: video.mimeType.split(';')[0].trim().toLowerCase(),
+      sizeBytes: video.sizeBytes,
+      durationSeconds: video.durationSeconds,
+      md5: video.md5,
+    });
+  }
+  const designId = crypto.randomUUID();
+  const combinations = buildDesignCombinations({
+    designId, title: input.title, plan: planned.plan, videos, newId: () => crypto.randomUUID(),
+  });
+  const videoRows = combinations.flatMap((combination) => combination.videos.map((video) => ({
+    combinationId: combination.id, videoId: video.videoId, sequence: video.sequence, title: video.title,
+    fileId: video.fileId, mimeType: video.mimeType, durationSeconds: video.durationSeconds,
+    sizeBytes: video.sizeBytes, integrity: { algorithm: 'md5', md5: video.md5 },
+  })));
+  const sql = getDb();
+  await sql.transaction([
+    sql`INSERT INTO counterbalance_designs (
+        id, title, video_count, group_count, expected_participants, quota_per_group, videos, created_by
+      ) VALUES (${designId}::uuid, ${input.title}, ${planned.plan.videoCount}, ${planned.plan.groupCount},
+        ${planned.plan.expectedParticipants}, ${planned.plan.quotaPerGroup}, ${JSON.stringify(videos)}::jsonb,
+        ${context.userId});`,
+    sql`INSERT INTO combinations (
+        id, title, description, enabled, target_quota, current_version, design_id, design_group, design_order
+      ) SELECT e.id, e.title, e.description, TRUE, e.quota, 1, ${designId}::uuid, e."group", e.labels
+      FROM jsonb_to_recordset(${JSON.stringify(combinations.map((combination) => ({
+        id: combination.id, title: combination.title, description: combination.description,
+        quota: combination.quota, group: combination.group, labels: combination.labels,
+      })))}::jsonb) AS e(id UUID, title TEXT, description TEXT, quota INTEGER, "group" INTEGER, labels JSONB);`,
+    sql`INSERT INTO combination_versions (combination_id, version, package_id, manifest, total_duration_seconds)
+      SELECT e.id, 1, e."packageId", e.manifest, e."totalDurationSeconds"
+      FROM jsonb_to_recordset(${JSON.stringify(combinations.map((combination) => ({
+        id: combination.id, packageId: combination.packageId, manifest: combination.manifest,
+        totalDurationSeconds: combination.totalDurationSeconds,
+      })))}::jsonb) AS e(id UUID, "packageId" TEXT, manifest JSONB, "totalDurationSeconds" NUMERIC);`,
+    sql`INSERT INTO combination_videos (
+        combination_id, combination_version, video_id, sequence, title, media_provider, media_file_id,
+        storage_url, mime_type, duration_seconds, size_bytes, integrity
+      ) SELECT e."combinationId", 1, e."videoId", e.sequence, e.title, 'gdrive', e."fileId",
+        NULL, e."mimeType", e."durationSeconds", e."sizeBytes", e.integrity
+      FROM jsonb_to_recordset(${JSON.stringify(videoRows)}::jsonb) AS e(
+        "combinationId" UUID, "videoId" UUID, sequence INTEGER, title TEXT, "fileId" TEXT,
+        "mimeType" TEXT, "durationSeconds" NUMERIC, "sizeBytes" BIGINT, integrity JSONB
+      );`,
+  ]);
+  await recordAdminAudit(context, 'combination.design_generated', 'counterbalance_design', designId, {
+    videoCount: planned.plan.videoCount,
+    groupCount: planned.plan.groupCount,
+    quotaPerGroup: planned.plan.quotaPerGroup,
+    expectedParticipants: planned.plan.expectedParticipants,
+  });
+  return {
+    designId,
+    groupCount: planned.plan.groupCount,
+    quotaPerGroup: planned.plan.quotaPerGroup,
+    combinationIds: combinations.map((combination) => combination.id),
+  };
+}
+
 export async function adminParticipants(context: AuthContext) {
   if (context.demo) return demo.demoAdminParticipants();
   const sql = getDb();
@@ -888,7 +1003,10 @@ export async function adminExport(context: AuthContext) {
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.combination_id, r.version), '[]'::jsonb)
         FROM (SELECT * FROM combination_versions) r) AS combination_versions,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.combination_id, r.combination_version, r.sequence), '[]'::jsonb)
-        FROM (SELECT * FROM combination_videos) r) AS combination_videos;`;
+        FROM (SELECT * FROM combination_videos) r) AS combination_videos,
+      (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.created_at), '[]'::jsonb)
+        FROM (SELECT id, title, video_count, group_count, expected_participants, quota_per_group, videos, created_at
+          FROM counterbalance_designs) r) AS counterbalance_designs;`;
   const snapshot = rows[0] ?? {};
   const exportedAt = iso(snapshot.exported_at);
   await recordAdminAudit(context, 'study_data.exported', 'study', 'default', {
@@ -912,6 +1030,7 @@ export async function adminExport(context: AuthContext) {
     combinations: Array.isArray(snapshot.combinations) ? snapshot.combinations : [],
     combinationVersions: Array.isArray(snapshot.combination_versions) ? snapshot.combination_versions : [],
     combinationVideos: Array.isArray(snapshot.combination_videos) ? snapshot.combination_videos : [],
+    counterbalanceDesigns: Array.isArray(snapshot.counterbalance_designs) ? snapshot.counterbalance_designs : [],
   };
 }
 

@@ -43,6 +43,14 @@ export interface ChunkIntegrity {
   orderedChunkDigests: string[];
 }
 
+/** Whole-file MD5, as reported by Google Drive (`md5Checksum`); used by generated designs. */
+export interface Md5Integrity {
+  algorithm: 'md5';
+  md5: string;
+}
+
+export type MediaIntegrity = ChunkIntegrity | Md5Integrity;
+
 /** One video of a local package (media package contract v2 §C). */
 export interface StudyPackageVideo {
   videoId: string;
@@ -52,7 +60,7 @@ export interface StudyPackageVideo {
   mimeType: string;
   durationSeconds: number;
   sizeBytes: number;
-  integrity: ChunkIntegrity;
+  integrity: MediaIntegrity;
 }
 
 /** `GET /api/study/package` response (media package contract v2 §C). */

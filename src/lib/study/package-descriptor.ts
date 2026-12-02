@@ -2,11 +2,12 @@
  * Builds the local package descriptor (media package contract v2 §C) from stored video rows.
  * Pure (type-only imports), shared by the repository, the demo store and unit tests.
  */
-import type { ChunkIntegrity, StudyPackageDescriptor, StudyPackageVideo } from '@/types/study';
+import type { MediaIntegrity, StudyPackageDescriptor, StudyPackageVideo } from '@/types/study';
 
 export const MIN_CHUNK_BYTES = 65_536;
 export const MAX_CHUNK_BYTES = 67_108_864;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/i;
+const MD5_PATTERN = /^[0-9a-f]{32}$/i;
 
 export interface PackageVideoInput {
   videoId: string;
@@ -19,10 +20,18 @@ export interface PackageVideoInput {
   integrity: unknown;
 }
 
-/** The `sha256-chunks-v1` integrity of a file of `sizeBytes`, or null when it is missing or inconsistent. */
-export function validChunkIntegrity(value: unknown, sizeBytes: number): ChunkIntegrity | null {
+/**
+ * The integrity of a file of `sizeBytes`, or null when it is missing or inconsistent:
+ * `sha256-chunks-v1` (per-chunk SHA-256) or `md5` (whole-file MD5 from Drive).
+ */
+export function validMediaIntegrity(value: unknown, sizeBytes: number): MediaIntegrity | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
+  if (candidate.algorithm === 'md5') {
+    return typeof candidate.md5 === 'string' && MD5_PATTERN.test(candidate.md5)
+      ? { algorithm: 'md5', md5: candidate.md5.toLowerCase() }
+      : null;
+  }
   const chunkSizeBytes = Number(candidate.chunkSizeBytes);
   const digests = candidate.orderedChunkDigests;
   if (candidate.algorithm !== 'sha256-chunks-v1'
@@ -54,7 +63,7 @@ export function buildPackageDescriptor(input: {
   for (const video of [...input.videos].sort((left, right) => left.sequence - right.sequence)) {
     const sizeBytes = Number(video.sizeBytes);
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || !video.url) return null;
-    const integrity = validChunkIntegrity(video.integrity, sizeBytes);
+    const integrity = validMediaIntegrity(video.integrity, sizeBytes);
     if (!integrity) return null;
     videos.push({
       videoId: video.videoId,

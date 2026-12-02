@@ -1,5 +1,7 @@
 import { StudyError, requireObject, requireUuid } from '@/lib/study/errors';
 import { isWellFormedInvitationToken } from '@/lib/study/invitation-links';
+import { MAX_DESIGN_VIDEOS, MAX_EXPECTED_PARTICIPANTS, MIN_DESIGN_VIDEOS } from '@/lib/study/counterbalance';
+import { isDriveFileId } from '@/lib/study/media-source';
 import type { InvitationLinkInput, SourceMode, TelemetryEvent } from '@/types/study';
 
 export function emailAddress(value: unknown) {
@@ -170,4 +172,24 @@ export function telemetryEvents(value: unknown): TelemetryEvent[] {
     sequences.add(event.sequence);
   }
   return events;
+}
+
+/**
+ * Admin input for a counterbalanced design (BR-15.9): 2–5 distinct Drive file IDs in label
+ * order (A, B, …), the expected number of participants, and an optional title.
+ */
+export function counterbalancedDesignInput(value: unknown) {
+  const body = requireObject(value);
+  const fileIds = Array.isArray(body.fileIds) ? body.fileIds : [];
+  if (fileIds.length < MIN_DESIGN_VIDEOS || fileIds.length > MAX_DESIGN_VIDEOS
+    || !fileIds.every(isDriveFileId) || new Set(fileIds).size !== fileIds.length) {
+    throw new StudyError(422, 'INVALID_DESIGN', `Pick ${MIN_DESIGN_VIDEOS}–${MAX_DESIGN_VIDEOS} distinct videos.`);
+  }
+  const expectedParticipants = Number(body.expectedParticipants);
+  if (!Number.isSafeInteger(expectedParticipants) || expectedParticipants < 1
+    || expectedParticipants > MAX_EXPECTED_PARTICIPANTS) {
+    throw new StudyError(422, 'INVALID_DESIGN', 'Enter the expected number of participants.');
+  }
+  const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : 'Counterbalanced';
+  return { fileIds: fileIds as string[], expectedParticipants, title };
 }

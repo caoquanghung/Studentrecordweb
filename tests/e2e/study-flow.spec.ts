@@ -170,3 +170,39 @@ test('an invalidated attempt can be retried from the invalid screen and after a 
   await startAttempt();
   await expect(page.getByText('Video lưu trên trình duyệt')).toBeVisible();
 });
+
+test('an admin generates a counterbalanced design from Drive and a participant downloads one group with MD5', async ({ page, baseURL }) => {
+  test.setTimeout(90_000);
+  // Admin: pick A, B, C from the (demo) Drive folder, M = 12, preview 3! = 6 groups, create.
+  await page.context().addCookies([{ name: 'studentweb-demo-role', value: 'admin', url: baseURL! }]);
+  await page.goto('/admin/combinations');
+  await page.getByRole('button', { name: 'Tải danh sách video từ Drive' }).click();
+  for (const name of ['Bai giang A.mp4', 'Bai giang B.mp4', 'Bai giang C.mp4']) await page.getByLabel(`Chọn ${name}`).check();
+  await page.getByLabel('Số người tham gia dự kiến').fill('12');
+  await page.getByLabel('Tên thiết kế').fill('E2E design');
+  await expect(page.getByText(/K = 3! = 6/)).toBeVisible();
+  await expect(page.getByText(/G2: A→C→B/)).toBeVisible();
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('button', { name: 'Tạo 6 combination' }).click();
+  await expect(page.getByText('Đã tạo 6 combination, mỗi nhóm quota 2.')).toBeVisible();
+  await expect(page.getByText('E2E design · G6: C→B→A')).toBeVisible();
+
+  // A new invited participant is assigned one of the (still empty) generated groups.
+  const email = 'counterbalance.e2e@example.com';
+  const invited = await page.request.post('/api/admin/invitations', {
+    data: { email, idempotencyKey: crypto.randomUUID() },
+    headers: { origin: baseURL! },
+  });
+  expect(invited.ok()).toBeTruthy();
+  await page.context().clearCookies();
+  // Identify the second demo participant on same-origin API calls only: a custom header on the
+  // cross-origin video request would trigger a CORS preflight that the media host rejects.
+  await page.route('**/api/**', (route) => route.continue({
+    headers: { ...route.request().headers(), 'x-studentweb-demo-email': email },
+  }));
+  await reachPreparation(page);
+  await expect(page.getByRole('heading', { name: /^E2E design · G\d: / })).toBeVisible();
+  await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
+  await page.getByRole('button', { name: 'Tải video về trình duyệt' }).click();
+  await expect(page.getByText(/Đã tải và xác minh 3 video/)).toBeVisible({ timeout: 60_000 });
+});

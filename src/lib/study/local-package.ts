@@ -4,7 +4,7 @@
  * Local package: the assigned videos downloaded once into browser storage (OPFS) and played
  * from there (media package contract v2 §D, BR-6.3–6.5). Downloads run in
  * public/workers/package-download.js, which writes through sync access handles, verifies
- * chunk digests as it goes and resumes interrupted files from the last verified chunk.
+ * integrity (per-chunk SHA-256 or whole-file MD5) and resumes interrupted files.
  */
 
 import { del, get, set } from 'idb-keyval';
@@ -326,8 +326,7 @@ export async function prepareLocalPackage(
         try {
           await runJob(worker, ++jobId, {
             directoryName, fileName: fileNameFor(video), url: video.url, mimeType: video.mimeType,
-            sizeBytes: video.sizeBytes, chunkSizeBytes: video.integrity.chunkSizeBytes,
-            orderedChunkDigests: video.integrity.orderedChunkDigests,
+            sizeBytes: video.sizeBytes, integrity: video.integrity,
           }, options.signal, report);
           break;
         } catch (cause) {

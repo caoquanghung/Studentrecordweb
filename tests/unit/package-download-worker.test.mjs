@@ -225,3 +225,56 @@ test('a short body without Content-Length is a retryable network error', async (
   assert.equal(result.code, 'NETWORK');
   assert.equal(worker.stored().bytes.length, CHUNK);
 });
+
+const md5Of = (bytes) => createHash('md5').update(bytes).digest('hex');
+
+test('the incremental MD5 matches Node for every length and split', () => {
+  const context = vm.createContext({ self: {}, crypto: globalThis.crypto, AbortController, Date, Math, Number, String });
+  vm.runInContext(source, context);
+  const Md5 = vm.runInContext('Md5', context);
+  for (const length of [0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 70_000]) {
+    const bytes = randomBytes(length);
+    for (const split of [1, 7, 64, 4096]) {
+      const md5 = new Md5();
+      for (let at = 0; at < bytes.length; at += split) md5.update(new Uint8Array(bytes.subarray(at, at + split)));
+      assert.equal(md5.hex(), md5Of(bytes), `length ${length}, split ${split}`);
+    }
+  }
+});
+
+test('md5 mode downloads, resumes after a failure with a range request and verifies the whole file', async () => {
+  const file = randomBytes(CHUNK * 3 + 77);
+  const worker = setup(file, (call, range) => {
+    if (call === 1) return response(file, { failAfter: 100_000 });
+    const start = Number(range.match(/bytes=(\d+)-/)[1]);
+    return response(file.subarray(start), { status: 206, length: file.length - start });
+  });
+  const integrity = { algorithm: 'md5', md5: md5Of(file) };
+  const first = await worker.run({ integrity });
+  assert.equal(first.code, 'NETWORK');
+  assert.equal(worker.stored().bytes.length, 100_000, 'md5 mode keeps every written byte');
+  assert.equal((await worker.run({ integrity })).type, 'done');
+  assert.deepEqual(worker.requests, [null, 'bytes=100000-']);
+  assert.deepEqual(Buffer.from(worker.stored().bytes), file);
+  assert.equal((await worker.run({ integrity })).type, 'done', 'a complete file is re-hashed, not refetched');
+  assert.equal(worker.requests.length, 2);
+});
+
+test('md5 mode restarts the whole file when the final digest does not match', async () => {
+  const file = randomBytes(CHUNK * 2);
+  const corrupted = Buffer.from(file);
+  corrupted[12_345] ^= 0x01;
+  const worker = setup(file, () => response(corrupted));
+  const result = await worker.run({ integrity: { algorithm: 'md5', md5: md5Of(file) } });
+  assert.equal(result.code, 'INTEGRITY');
+  assert.equal(worker.stored().bytes.length, 0);
+});
+
+test('md5 mode rejects an HTML page and extra bytes', async () => {
+  const file = randomBytes(CHUNK);
+  const integrity = { algorithm: 'md5', md5: md5Of(file) };
+  const html = setup(file, () => response(Buffer.from('<html>Sign in</html>'), { type: 'text/html' }));
+  assert.equal((await html.run({ integrity })).code, 'RESPONSE_INVALID');
+  const longer = setup(file, () => response(Buffer.concat([file, Buffer.from('x')]), { length: null }));
+  assert.equal((await longer.run({ integrity })).code, 'RESPONSE_INVALID');
+});

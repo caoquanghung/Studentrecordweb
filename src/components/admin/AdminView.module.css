@@ -41,3 +41,4 @@
 .exportCard p { color: var(--body); font-size: 12px; line-height: 1.6; }
 @media (max-width: 1180px) { .metrics { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) { .metrics { grid-template-columns: repeat(2, 1fr); } .grid, .exportGrid { grid-template-columns: 1fr; } .panelHeader { align-items: stretch; flex-direction: column; } }
+.designPreview { display: grid; gap: 10px; padding: 17px; font-size: 12px; line-height: 1.6; }
