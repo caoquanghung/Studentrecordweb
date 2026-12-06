@@ -150,6 +150,10 @@ export interface AdminParticipantLive {
     playback: (PlaybackPosition & { videoTitle: string | null; videoSequence: number | null }) | null;
     lastEventAt: string | null;
     recentEvents: LiveEvent[];
+    /** C-09 revised: warnings shown in this attempt, whether one is open, and reverted playback changes. */
+    warnings: number;
+    warningActive: boolean;
+    playbackReverts: number;
   } | null;
   runs: AdminRunSummary[];
   serverTime: string;
@@ -170,6 +174,20 @@ export interface AdminSessionRow {
   reservationExpiresAt: string | null;
   leaseExpiresAt: string | null;
   lastEventAt: string | null;
+}
+
+/** Warning counters from an attempt's telemetry (events arrive about every 5 s). */
+export function warningSummary(events: readonly { sequence: number; eventType: string }[]) {
+  let warnings = 0;
+  let playbackReverts = 0;
+  let lastWarning = 0;
+  let lastRecovered = 0;
+  for (const event of events) {
+    if (event.eventType === 'rule_warning') { warnings += 1; lastWarning = Math.max(lastWarning, event.sequence); }
+    if (event.eventType === 'rule_recovered') lastRecovered = Math.max(lastRecovered, event.sequence);
+    if (event.eventType === 'playback_reverted') playbackReverts += 1;
+  }
+  return { warnings, warningActive: lastWarning > lastRecovered, playbackReverts };
 }
 
 export interface AdminAuditRow {

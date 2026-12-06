@@ -13,6 +13,12 @@ export interface StudyConfig {
   maxBufferingSeconds: number;
   /** Grace before a video's first frame; separate from the mid-playback stall limit. */
   maxStartupSeconds: number;
+  /** Grace to fix the first focus or fullscreen incident in a group (C-09 revised). */
+  violationGraceSeconds: number;
+  /** Grace to come back online after the first offline incident. */
+  networkGraceSeconds: number;
+  /** Warnings per rule group and attempt before an incident invalidates (0 = invalidate at once). */
+  violationWarningsPerGroup: number;
   /** Largest forward jump between playback checkpoints that still counts as contiguous viewing. */
   maxCoverageGapSeconds: number;
   readinessTtlSeconds: number;
@@ -159,6 +165,9 @@ export function getStudyConfig(): StudyConfig {
     playbackSampleSeconds,
     maxBufferingSeconds: positiveInteger('STUDY_MAX_BUFFERING_SECONDS', 5),
     maxStartupSeconds: positiveInteger('STUDY_MAX_STARTUP_SECONDS', 15),
+    violationGraceSeconds: positiveInteger('STUDY_VIOLATION_GRACE_SECONDS', 5),
+    networkGraceSeconds: positiveInteger('STUDY_NETWORK_GRACE_SECONDS', 15),
+    violationWarningsPerGroup: nonNegativeInteger('STUDY_VIOLATION_WARNINGS_PER_GROUP', 1),
     maxCoverageGapSeconds,
     readinessTtlSeconds: positiveInteger('STUDY_READINESS_TTL_SECONDS', 120),
     readinessSampleBytes: positiveInteger('STUDY_READINESS_SAMPLE_BYTES', 1_048_576),

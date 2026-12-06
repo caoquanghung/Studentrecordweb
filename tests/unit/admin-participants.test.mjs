@@ -53,3 +53,12 @@ test('admins see the consent name, else a name derived from the email', () => {
   assert.equal(participantDisplayName('cqhung2420@apcs.fitus.edu.vn'), 'Cqhung2420');
   assert.equal(participantDisplayName('...@x.y', null), '...@x.y');
 });
+
+test('warning counters read the attempt telemetry', async () => {
+  const { warningSummary } = await import('../../src/lib/study/admin-participants.ts');
+  assert.deepEqual(warningSummary([]), { warnings: 0, warningActive: false, playbackReverts: 0 });
+  assert.deepEqual(warningSummary([
+    { sequence: 5, eventType: 'rule_warning' }, { sequence: 7, eventType: 'rule_recovered' },
+    { sequence: 9, eventType: 'playback_reverted' }, { sequence: 12, eventType: 'rule_warning' },
+  ]), { warnings: 2, warningActive: true, playbackReverts: 1 });
+});

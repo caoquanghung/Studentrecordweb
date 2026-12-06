@@ -156,8 +156,12 @@ test('an invalidated attempt can be retried from the invalid screen and after a 
   // Regression: the study page used to show the invalid screen for good once the latest
   // attempt was invalid, even while the assignment was `retry_required` (BR-9.4).
   async function startAttempt() {
+    // C2: every pre-start checklist item is required.
+    const start = page.getByRole('button', { name: /Bắt đầu study/ });
     await page.getByLabel(/Tôi đã đóng các ứng dụng gây xao nhãng/).check();
-    await page.getByRole('button', { name: /Bắt đầu study/ }).click();
+    await expect(start).toBeDisabled();
+    for (const box of await page.getByTestId('ready-checklist').getByRole('checkbox').all()) await box.check();
+    await start.click();
     await expect(page.getByText(/Bài 1 \/ 2/)).toBeVisible({ timeout: 20_000 });
   }
   await reachPreparation(page);
@@ -169,8 +173,12 @@ test('an invalidated attempt can be retried from the invalid screen and after a 
   await page.getByRole('link', { name: /Tiếp tục đến màn hình study/ }).click();
 
   await startAttempt();
+  // C-09 revised: leaving fullscreen first warns; not recovering within the grace period invalidates.
   await page.evaluate(() => document.exitFullscreen());
-  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible();
+  await expect(page.getByTestId('violation-warning')).toBeVisible();
+  await expect(page.getByTestId('violation-fullscreen')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('invalid-reason')).toContainText('không khắc phục kịp');
   await expect(page.getByText('Bạn vẫn giữ suất')).toBeVisible();
   await page.getByRole('button', { name: 'Xem lại từ đầu' }).click();
   await expect(page.getByRole('heading', { name: 'Sẵn sàng bắt đầu study?' })).toBeVisible();
@@ -178,7 +186,7 @@ test('an invalidated attempt can be retried from the invalid screen and after a 
   await startAttempt();
 
   await page.evaluate(() => document.exitFullscreen());
-  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible({ timeout: 15_000 });
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Sẵn sàng bắt đầu study?' })).toBeVisible();
   await startAttempt();

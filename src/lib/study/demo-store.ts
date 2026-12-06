@@ -13,6 +13,7 @@ import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-rol
 import {
   latestPlayback,
   participantDisplayName,
+  warningSummary,
   progressStep,
   type AdminAuditRow,
   type AdminParticipantLive,
@@ -234,6 +235,9 @@ function demoPolicy(role: 'student' | 'admin' = 'student'): NonNullable<StudySta
     playbackSampleSeconds: config.playbackSampleSeconds,
     maxBufferingSeconds: config.maxBufferingSeconds,
     maxStartupSeconds: config.maxStartupSeconds,
+    violationGraceSeconds: config.violationGraceSeconds ?? 5,
+    networkGraceSeconds: config.networkGraceSeconds ?? 15,
+    violationWarningsPerGroup: config.violationWarningsPerGroup ?? 1,
     readinessSampleBytes: config.readinessSampleBytes,
     readinessTimeoutSeconds: config.readinessTimeoutSeconds,
     streamBitrateMargin: config.streamBitrateMargin,
@@ -478,6 +482,7 @@ export function demoInvalidate(email: string, attemptId: string, controlVersion:
   const { item, attempt } = currentAttempt(email, attemptId, controlVersion, false);
   attempt.status = 'invalid';
   attempt.currentVideoSequence = 0;
+  attempt.invalidationReason = reason;
   item.telemetry = [];
   if (!item.assignment) throw new StudyError(409, 'ASSIGNMENT_REQUIRED', 'Assignment not found.');
   const eligible = applyRetryGrace(item);
@@ -797,6 +802,7 @@ export function demoAdminParticipantLive(id: string): AdminParticipantLive {
       playback: position ? { ...position, videoTitle: video?.title ?? null, videoSequence: video?.sequence ?? null } : null,
       lastEventAt: recentEvents[0]?.receivedAt ?? null,
       recentEvents,
+      ...(live ? warningSummary(item.telemetry) : { warnings: 0, warningActive: false, playbackReverts: 0 }),
     } : null,
     runs: run ? [run] : [],
     serverTime: now().toISOString(),

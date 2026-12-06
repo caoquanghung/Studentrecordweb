@@ -35,6 +35,16 @@ import {
   saveDevMute,
   type DevRule,
 } from '@/lib/study/dev-mode';
+import {
+  GROUP_INSTRUCTIONS,
+  initialViolationState,
+  invalidReasonMessage,
+  onTick,
+  onViolation,
+  violationGroup,
+  type Incident,
+  type ViolationState,
+} from '@/lib/study/violation-policy';
 import type { SourceMode, StudyStatus, StudyVideo, TelemetryEvent } from '@/types/study';
 import { Countdown } from './Countdown';
 import { DevPanel, type DevActions, type DevLogEntry, type DevSnapshot } from './DevPanel';
@@ -43,6 +53,22 @@ import styles from './StudyRuntime.module.css';
 
 type RuntimePhase = 'loading' | 'ready' | 'watching' | 'post-study' | 'invalid' | 'error';
 type Authority = { attemptId: string; controlVersion: number };
+
+/** C2: everything a participant confirms before Start (each box is required). */
+const READY_CHECKLIST = [
+  'Tôi đã bật chế độ Không làm phiền / Tập trung (macOS: Trung tâm điều khiển → Tập trung) và tắt thông báo.',
+  'Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.',
+  'Máy đã cắm sạc, hoặc pin đủ cho toàn bộ phiên.',
+  'Tôi sẽ không bấm sang màn hình phụ, ứng dụng hay desktop khác cho tới khi gửi khảo sát cuối.',
+] as const;
+
+/** C6: remaining viewing time of the playlist, in whole minutes. */
+function remainingMinutes(videos: readonly StudyVideo[], index: number, progress: number) {
+  const current = videos[index];
+  if (!current) return 0;
+  const later = videos.slice(index + 1).reduce((sum, video) => sum + video.durationSeconds, 0);
+  return Math.max(1, Math.ceil((Math.max(0, current.durationSeconds - progress) + later) / 60));
+}
 
 /** Start buffering the next video this many seconds before the current one ends. */
 const PRELOAD_LEAD_SECONDS = 30;
@@ -90,7 +116,6 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const markReservationExpired = useCallback(() => setReservationExpired(true), []);
   const [status, setStatus] = useState<StudyStatus | null>(null);
   const [phase, setPhase] = useState<RuntimePhase>('loading');
-  const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   /** Set when this page opens on an assignment whose previous attempt was invalidated (BR-9.4). */
@@ -106,6 +131,30 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const devLogIdRef = useRef(0);
   const [devBypass, setDevBypass] = useState<ReadonlySet<DevRule>>(() => new Set());
   const [devLog, setDevLog] = useState<DevLogEntry[]>([]);
+
+  /** Grace-period policy (spec C-09 revised): open incident, warnings per group, warning overlay. */
+  const violationStateRef = useRef<ViolationState>(initialViolationState());
+  const [incident, setIncident] = useState<Incident | null>(null);
+  const [clock, setClock] = useState(0);
+  const incidentTimerRef = useRef<number | null>(null);
+  const titleTimerRef = useRef<number | null>(null);
+  const originalTitleRef = useRef('');
+  /** The video was paused by the warning itself, so its pause event is not a violation. */
+  const warningPausedRef = useRef(false);
+  const audioRef = useRef<AudioContext | null>(null);
+  const beepsLeftRef = useRef(0);
+  const lastBeepRef = useRef(0);
+  const policyRef = useRef<StudyStatus['policy']>(undefined);
+  /** Media time of the last normal progress; an unintended seek is reverted to it (spec C-13). */
+  const lastGoodTimeRef = useRef(0);
+  const seekGuardRef = useRef(false);
+  /** Reason code of the invalidation this tab performed, explained on the invalid screen (C4). */
+  const [invalidReason, setInvalidReason] = useState<string | null>(null);
+  const recordRef = useRef<(eventType: string, payload?: Record<string, unknown>) => Promise<void>>(async () => undefined);
+  /** C2: pre-start checklist, every item must be ticked. */
+  const [checks, setChecks] = useState<boolean[]>([false, false, false, false]);
+  const confirmed = checks.every(Boolean);
+  useEffect(() => { policyRef.current = status?.policy; }, [status?.policy]);
 
   /**
    * Test perspective: chosen before Start, then the server's value for the running attempt.
@@ -147,10 +196,23 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     }
   }, []);
 
+  /** Hides the warning and stops its timers, title flashing and beeps. */
+  const clearIncidentUi = useCallback(() => {
+    if (incidentTimerRef.current !== null) { window.clearInterval(incidentTimerRef.current); incidentTimerRef.current = null; }
+    if (titleTimerRef.current !== null) { window.clearInterval(titleTimerRef.current); titleTimerRef.current = null; }
+    if (originalTitleRef.current) { document.title = originalTitleRef.current; originalTitleRef.current = ''; }
+    beepsLeftRef.current = 0;
+    setIncident(null);
+  }, []);
+
   const invalidate = useCallback(async (reason: string) => {
     const authority = authorityRef.current;
     if (!authority || invalidatingRef.current || phaseRef.current === 'invalid') return;
     logDev(reason, false);
+    setInvalidReason(reason);
+    clearIncidentUi();
+    violationStateRef.current = initialViolationState();
+    warningPausedRef.current = false;
     invalidatingRef.current = true;
     armedRef.current = false;
     clearBufferingTimer();
@@ -167,7 +229,64 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     } finally {
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
     }
-  }, [clearBufferingTimer, logDev, transition]);
+  }, [clearBufferingTimer, clearIncidentUi, logDev, transition]);
+
+  /** A short, quiet beep (owner decision Q4) for a warning the participant may not be looking at. */
+  const beep = useCallback(() => {
+    const context = audioRef.current;
+    if (!context) return;
+    try {
+      void context.resume();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = 880;
+      gain.gain.value = 0.05;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.18);
+    } catch {
+      // Audio is a hint only.
+    }
+  }, []);
+
+  /** Every condition the strict period requires (bypassed rules count as satisfied in dev mode). */
+  const conditionsOk = useCallback(() => {
+    const focusOk = (document.visibilityState === 'visible' || devBypasses('page-hidden'))
+      && (document.hasFocus() || devBypasses('window-blurred'));
+    const fullscreenOk = Boolean(document.fullscreenElement) || devBypasses('fullscreen');
+    const networkOk = navigator.onLine || devBypasses('offline');
+    return focusOk && fullscreenOk && networkOk;
+  }, [devBypasses]);
+
+  /** Plays again after a recovered incident, if the warning paused the video. */
+  const resumeAfterWarning = useCallback(() => {
+    const video = videoRef.current;
+    const pausedByWarning = warningPausedRef.current;
+    warningPausedRef.current = false;
+    if (!pausedByWarning || !video || video.ended || phaseRef.current !== 'watching') return;
+    void video.play().catch(() => { void invalidate('unexpected-pause'); });
+  }, [invalidate]);
+
+  /** Runs while an incident is open: recovery, timeout, and the beep for an unseen warning. */
+  const tickIncident = useCallback(() => {
+    const now = performance.now();
+    const { state, effect } = onTick(violationStateRef.current, now, conditionsOk());
+    violationStateRef.current = state;
+    setClock(now);
+    if (effect.kind === 'recovered') {
+      clearIncidentUi();
+      logDev(`recovered:${effect.incident.groups.join('+')}`, true);
+      void recordRef.current('rule_recovered', { groups: effect.incident.groups, recoveredAfterMs: Math.round(effect.recoveredAfterMs) });
+      resumeAfterWarning();
+    } else if (effect.kind === 'invalidate') {
+      void invalidate(effect.reason);
+    } else if (beepsLeftRef.current > 0 && now - lastBeepRef.current >= 1500
+      && (document.visibilityState !== 'visible' || !document.hasFocus())) {
+      beepsLeftRef.current -= 1;
+      lastBeepRef.current = now;
+      beep();
+    }
+  }, [beep, clearIncidentUi, conditionsOk, invalidate, logDev, resumeAfterWarning]);
 
   /**
    * play() that tolerates a bypassed dev-mode pause: pausing before play() settles rejects it
@@ -178,20 +297,65 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       await video.play();
     } catch (cause) {
       const interrupted = cause instanceof DOMException && cause.name === 'AbortError';
-      if (!interrupted || !devBypasses('unexpected-pause')) throw cause;
+      // A warning that pauses the video (C-09 revised) also interrupts a pending play(); playback
+      // resumes when the participant recovers, so that is not a start failure.
+      if (!interrupted || !(devBypasses('unexpected-pause') || warningPausedRef.current)) throw cause;
       logDev('play-interrupted', true);
     }
   }, [devBypasses, logDev]);
 
-  /** A bypassable rule was broken: dev mode may log it instead of invalidating. */
+  /**
+   * A strict-period rule was broken. Developer-perspective bypasses only log it; focus, fullscreen
+   * and network incidents get one warning per group (C-09 revised); anything else invalidates.
+   */
   const violation = useCallback((rule: DevRule, reason: string) => {
     if (!armedRef.current) return;
     if (devBypasses(rule)) {
       logDev(reason, true);
       return;
     }
-    void invalidate(reason);
-  }, [devBypasses, invalidate, logDev]);
+    const group = violationGroup(reason);
+    if (!group) {
+      void invalidate(reason);
+      return;
+    }
+    const policy = policyRef.current;
+    const previousGroups = violationStateRef.current.incident?.groups.length ?? 0;
+    const now = performance.now();
+    const { state, effect } = onViolation(violationStateRef.current, group, reason, now, {
+      graceMs: (policy?.violationGraceSeconds ?? 5) * 1000,
+      networkGraceMs: (policy?.networkGraceSeconds ?? 15) * 1000,
+      warningsPerGroup: policy?.violationWarningsPerGroup ?? 1,
+    });
+    violationStateRef.current = state;
+    if (effect.kind === 'invalidate') {
+      void invalidate(effect.reason);
+      return;
+    }
+    setIncident(effect.incident);
+    setClock(now);
+    if (effect.incident.groups.length > previousGroups) {
+      logDev(`warning:${reason}`, true);
+      void recordRef.current('rule_warning', { groups: effect.incident.groups, reasons: effect.incident.reasons });
+    }
+    if (effect.kind !== 'warn') return;
+    const video = videoRef.current;
+    if (video && !video.paused && !video.ended) {
+      warningPausedRef.current = true;
+      video.pause();
+    }
+    clearBufferingTimer();
+    originalTitleRef.current = document.title;
+    let flip = false;
+    titleTimerRef.current = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil(((violationStateRef.current.incident?.deadline ?? 0) - performance.now()) / 1000));
+      flip = !flip;
+      document.title = flip ? `⚠ Quay lại trong ${left} giây` : originalTitleRef.current;
+    }, 700);
+    beepsLeftRef.current = 3;
+    lastBeepRef.current = 0;
+    incidentTimerRef.current = window.setInterval(tickIncident, 250);
+  }, [clearBufferingTimer, devBypasses, invalidate, logDev, tickIncident]);
 
   function createEvent(eventType: string, payload: Record<string, unknown> = {}): TelemetryEvent {
     sequenceRef.current += 1;
@@ -214,6 +378,8 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       await invalidate('telemetry-queue-failed');
     }
   }
+  // Stable callbacks (violation, tickIncident) reach the current `record` through this ref.
+  useEffect(() => { recordRef.current = record; });
 
   useEffect(() => {
     let current = true;
@@ -289,6 +455,13 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       event.returnValue = '';
     };
     const pageHide = () => { if (armedRef.current) void invalidate('page-unloaded'); };
+    // Events alone miss some focus changes (macOS Space switches, Safari in fullscreen), so the
+    // window's focus and visibility are also polled while the strict period runs.
+    const poll = window.setInterval(() => {
+      if (!armedRef.current) return;
+      if (document.visibilityState !== 'visible') violation('page-hidden', 'page-hidden');
+      else if (!document.hasFocus()) violation('window-blurred', 'focus-lost');
+    }, 500);
     document.addEventListener('visibilitychange', hidden);
     document.addEventListener('fullscreenchange', fullscreen);
     window.addEventListener('blur', blur);
@@ -302,9 +475,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       window.removeEventListener('offline', offline);
       window.removeEventListener('beforeunload', beforeUnload);
       window.removeEventListener('pagehide', pageHide);
+      window.clearInterval(poll);
       clearBufferingTimer();
+      clearIncidentUi();
     };
-  }, [clearBufferingTimer, invalidate, violation]);
+  }, [clearBufferingTimer, clearIncidentUi, invalidate, violation]);
 
   useEffect(() => {
     const authority = authorityRef.current;
@@ -377,6 +552,8 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     }
     setBusy(true);
     setError('');
+    // Created inside the click so browsers let it play the warning beep later (Q4).
+    try { audioRef.current ??= new AudioContext(); } catch { audioRef.current = null; }
     let attemptCreated = false;
     // Names the step that failed so the participant knows whether to retry, re-prepare, or reload.
     let stage = 'Không thể vào chế độ toàn màn hình';
@@ -405,6 +582,10 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
         controlVersion: next.attempt.controlVersion,
       };
       invalidatingRef.current = false;
+      violationStateRef.current = initialViolationState();
+      warningPausedRef.current = false;
+      lastGoodTimeRef.current = 0;
+      setInvalidReason(null);
       startedAtRef.current = performance.now();
       lastHeartbeatOkRef.current = performance.now();
       playbackStartedRef.current = false;
@@ -456,6 +637,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     if (videoIndex + 1 < combination.videos.length) {
       internalMediaChangeRef.current = true;
       lastCheckpointRef.current = -1;
+      lastGoodTimeRef.current = 0;
       playbackStartedRef.current = false;
       // The preloaded element keeps its key, so React reuses it (and its buffer) as the new current video.
       setPreloadNext(false);
@@ -542,7 +724,51 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     }
   }
 
-  function checkpoint(videoId: string, mediaTime: number, durationSeconds: number) {
+  /** C-13: an unintended pause (media key, headphones removed) is undone at once. */
+  function handlePause() {
+    const video = videoRef.current;
+    if (!armedRef.current || !video || internalMediaChangeRef.current || warningPausedRef.current || video.ended) return;
+    if (devBypasses('unexpected-pause')) {
+      logDev('unexpected-pause', true);
+      return;
+    }
+    void video.play()
+      .then(() => record('playback_reverted', { kind: 'pause', mediaTime: video.currentTime }))
+      .catch(() => invalidate('unexpected-pause'));
+  }
+
+  /** C-13: an unintended seek returns to the last normal playback position. */
+  function handleSeeking() {
+    const video = videoRef.current;
+    if (!armedRef.current || !video || internalMediaChangeRef.current || seekGuardRef.current) return;
+    if (devBypasses('seeking-detected')) {
+      logDev('seeking-detected', true);
+      return;
+    }
+    const from = video.currentTime;
+    const to = lastGoodTimeRef.current;
+    if (Math.abs(from - to) < 0.5) return;
+    seekGuardRef.current = true;
+    video.currentTime = to;
+    void record('playback_reverted', { kind: 'seek', from, to });
+  }
+
+  /** C-13: an unintended speed change returns to 1×. */
+  function handleRateChange(rate: number) {
+    const video = videoRef.current;
+    if (!armedRef.current || !video || rate === 1) return;
+    if (devBypasses('rate-changed')) {
+      logDev('rate-changed', true);
+      return;
+    }
+    video.playbackRate = 1;
+    void record('playback_reverted', { kind: 'rate', rate });
+  }
+
+  function checkpoint(videoId: string, mediaTime: number, durationSeconds: number, seeking: boolean) {
+    // Positions reached by a seek that is being reverted are never evidence of viewing.
+    if (seeking || seekGuardRef.current) return;
+    lastGoodTimeRef.current = mediaTime;
     setProgress(mediaTime);
     if (!preloadNext && durationSeconds - mediaTime <= PRELOAD_LEAD_SECONDS) setPreloadNext(true);
     const interval = status?.policy?.playbackSampleSeconds ?? 1;
@@ -669,7 +895,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   if (phase === 'invalid') {
     // After invalidation the server may have extended the deadline (BR-9.6) or released the slot.
     const retryAssignment = status?.assignment?.status === 'retry_required' ? status.assignment : null;
-    return <>{devPanel}<div className={styles.invalidOverlay}><div className={styles.invalidCard}><span className={styles.invalidIcon}><Icon name="warning" size={28} /></span><h1>Phiên xem không còn hợp lệ</h1><p>Tiến trình và telemetry xem của lần này đã bị xóa. Pre-study và câu trả lời form đã lưu vẫn được giữ.</p>
+    return <>{devPanel}<div className={styles.invalidOverlay}><div className={styles.invalidCard}><span className={styles.invalidIcon}><Icon name="warning" size={28} /></span><h1>Phiên xem không còn hợp lệ</h1><p className={styles.invalidReason} data-testid="invalid-reason"><strong>Lý do:</strong> {invalidReasonMessage(invalidReason ?? status?.attempt?.invalidationReason)}</p><p>Tiến trình và telemetry xem của lần này đã bị xóa. Pre-study và câu trả lời form đã lưu vẫn được giữ.</p>
       {retryAssignment && status
         ? <p className={styles.reservation}><span>Bạn vẫn giữ suất và có thể xem lại toàn bộ playlist trong</span><Countdown key={retryAssignment.reservationExpiresAt} className={styles.countdown} expiresAt={retryAssignment.reservationExpiresAt} serverTime={status.serverTime} /></p>
         : status?.assignment?.status === 'released' && <p>Thời hạn giữ suất đã hết nên suất đã được trả lại. Hãy quay lại trang chính để nhận playlist mới.</p>}
@@ -678,7 +904,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
         : <Link href="/">Quay lại và kiểm tra suất</Link>}</div></div></>;
   }
   if (phase === 'ready') return <>{devPanel}<div className={styles.readyShell}><section className={styles.readyCard}><header className={styles.readyHeader}><span>Xác nhận cuối cùng</span><h1>Sẵn sàng bắt đầu study?</h1><p>Từ thời điểm bấm nút bên dưới đến khi khảo sát cuối được gửi thành công, phiên phải diễn ra liên tục.</p></header><div className={styles.readyBody}>
-    <ul className={styles.ruleList}><li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×.</li><li className={styles.rule}><Icon name="check" /> Không chuyển tab, thu nhỏ, tải lại hoặc thoát toàn màn hình.</li><li className={styles.rule}><Icon name="check" /> Không pause, tua, bỏ qua hoặc thay đổi tốc độ.</li><li className={styles.rule}><Icon name="check" /> Sự cố kỹ thuật cũng yêu cầu xem lại playlist từ đầu.</li></ul>
+    <ul className={styles.ruleList}>
+      <li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×. Bạn không thể tạm dừng, tua hay đổi tốc độ; nếu lỡ bấm, video tự trở lại như cũ.</li>
+      <li className={styles.rule}><Icon name="check" /> Không chuyển tab, ứng dụng hay desktop khác, không thu nhỏ cửa sổ và không thoát toàn màn hình.</li>
+      <li className={styles.rule}><Icon name="warning" /> Lần đầu vi phạm mỗi loại (rời cửa sổ, thoát toàn màn hình, mất mạng), video tạm dừng và bạn có {status?.policy?.violationGraceSeconds ?? 5} giây (mất mạng: {status?.policy?.networkGraceSeconds ?? 15} giây) để sửa. Lần thứ hai, phiên bị huỷ và phải xem lại từ đầu.</li>
+      <li className={styles.rule}><Icon name="check" /> Tải lại trang hoặc đóng trang sẽ huỷ phiên ngay.</li>
+    </ul>
     {retrying && <p className={styles.reservation}><span>Lần xem trước không hợp lệ nên dữ liệu xem của lần đó đã bị xóa. Lần này bạn xem lại playlist từ video đầu tiên.</span></p>}
     {status?.policy?.devMode && <fieldset className={styles.perspective} data-testid="dev-perspective-choice">
       <legend>Dev mode: bạn đang kiểm thử từ góc nhìn nào?</legend>
@@ -688,7 +919,13 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       </label>)}
       {!devPerspective && <p className={styles.error}>Chọn một góc nhìn để bắt đầu.</p>}
     </fieldset>}
-    <label className={styles.confirm}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.</span></label>
+    <fieldset className={styles.checklist} data-testid="ready-checklist">
+      <legend>Kiểm tra trước khi bắt đầu (bắt buộc)</legend>
+      {READY_CHECKLIST.map((item, index) => <label key={item} className={styles.confirm}>
+        <input type="checkbox" checked={checks[index]} onChange={(event) => setChecks((current) => current.map((value, position) => position === index ? event.target.checked : value))} />
+        <span>{item}</span>
+      </label>)}
+    </fieldset>
     {status?.assignment && ['reserved', 'retry_required'].includes(status.assignment.status) && <div className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={status.assignment.reservationExpiresAt} className={styles.countdown} expiresAt={status.assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={markReservationExpired} /></div>}
     {reservationExpired && <p className={styles.error}>Đã hết thời hạn giữ suất. Hãy quay lại trang chính để nhận playlist mới.</p>}
     {error && <p className={styles.error}>{error}</p>}
@@ -705,9 +942,26 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     : null);
   const videoSource = currentVideo ? sourceFor(currentVideo) : null;
   const nextSource = nextVideo && preloadNext ? sourceFor(nextVideo) : null;
+  const secondsLeft = incident ? Math.max(0, Math.ceil((incident.deadline - clock) / 1000)) : 0;
+  const sessionProgress = phase === 'post-study'
+    ? 'Bước cuối: khảo sát sau study'
+    : combination ? `Video ${videoIndex + 1}/${combination.videos.length} · còn khoảng ${remainingMinutes(combination.videos, videoIndex, progress)} phút` : '';
+  // C-09 revised + C7: an accessible warning with a countdown and the one action that fixes it.
+  const warningOverlay = incident ? <div className={styles.warningOverlay} role="alertdialog" aria-modal="true" aria-labelledby="violation-title" aria-describedby="violation-body" data-testid="violation-warning">
+    <div className={styles.warningCard}>
+      <span className={styles.invalidIcon}><Icon name="warning" size={28} /></span>
+      <h2 id="violation-title">{GROUP_INSTRUCTIONS[incident.groups[0]].title}</h2>
+      <ul id="violation-body" className={styles.warningSteps}>{incident.groups.map((group) => <li key={group}>{GROUP_INSTRUCTIONS[group].action}</li>)}</ul>
+      <p className={styles.warningCountdown} aria-live="assertive" data-testid="violation-countdown">Còn <strong>{secondsLeft}</strong> giây</p>
+      <p className={styles.warningNote}>Video đã tạm dừng và sẽ tự phát tiếp khi bạn sửa xong. Đây là cảnh báo duy nhất cho lỗi này: lần sau, phiên sẽ bị huỷ và phải xem lại từ đầu.</p>
+      {incident.groups.includes('fullscreen') && <button className={styles.start} type="button" autoFocus data-testid="violation-fullscreen"
+        onClick={() => { void document.documentElement.requestFullscreen().catch(() => undefined); }}>Vào lại toàn màn hình</button>}
+    </div>
+  </div> : null;
   return <div className={styles.runtime}>
     {devPanel}
-    <header className={styles.topbar}><div className={styles.status}><span className={styles.liveDot} /><div><strong>{phase === 'post-study' ? 'Khảo sát sau study' : currentVideo?.title}</strong><span>Phiên đang được giám sát · Không rời khỏi trang</span></div></div><div className={styles.sync}><Icon name="shield" size={15} /> Đang đồng bộ</div></header>
+    {warningOverlay}
+    <header className={styles.topbar}><div className={styles.status}><span className={styles.liveDot} /><div><strong>{phase === 'post-study' ? 'Khảo sát sau study' : currentVideo?.title}</strong><span data-testid="session-progress">{sessionProgress} · Không rời khỏi trang</span></div></div><div className={styles.sync}><Icon name="shield" size={15} /> Đang đồng bộ</div></header>
     {phase === 'watching' && currentVideo && combination && videoSource && <main className={styles.main}><div className={styles.videoMeta}><div><h1>{currentVideo.title}</h1><p>Bài {videoIndex + 1} / {combination.videos.length} · {initialSourceMode === 'zip' ? 'Video lưu trên trình duyệt' : 'Streaming cloud'}</p></div><span className={styles.timer}>{Math.floor(progress)}s / {currentVideo.durationSeconds}s</span></div><div className={styles.progressTrack}><span style={{ width: `${Math.min(100, (progress / Math.max(1, currentVideo.durationSeconds)) * 100)}%` }} /></div><div className={styles.videoFrame}><video
       key={currentVideo.id}
       ref={videoRef}
@@ -719,10 +973,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       controlsList="nodownload noplaybackrate nofullscreen"
       disablePictureInPicture
       onContextMenu={(event) => event.preventDefault()}
-      onTimeUpdate={(event) => checkpoint(currentVideo.id, event.currentTarget.currentTime, currentVideo.durationSeconds)}
-      onPause={() => { if (!internalMediaChangeRef.current && !videoRef.current?.ended) violation('unexpected-pause', 'unexpected-pause'); }}
-      onSeeking={() => { if (!internalMediaChangeRef.current) violation('seeking-detected', 'seeking-detected'); }}
-      onRateChange={(event) => { if (event.currentTarget.playbackRate !== 1) violation('rate-changed', 'rate-changed'); }}
+      onTimeUpdate={(event) => checkpoint(currentVideo.id, event.currentTarget.currentTime, currentVideo.durationSeconds, event.currentTarget.seeking)}
+      onPause={handlePause}
+      onSeeking={handleSeeking}
+      onSeeked={() => { seekGuardRef.current = false; }}
+      onRateChange={(event) => handleRateChange(event.currentTarget.playbackRate)}
       onWaiting={() => bufferingStarted(currentVideo.id)}
       onPlaying={() => playing(currentVideo.id)}
       onError={(event) => {

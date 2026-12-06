@@ -21,15 +21,21 @@ async function toRuntime(page: Page, bypass: string) {
   await expect(page.getByText(/Đã tải và xác minh 2 video/)).toBeVisible({ timeout: 60_000 });
   await page.goto(`/study/run?source=zip&devMute=1&devPerspective=developer&devBypass=${bypass}`);
   await expect(page.getByTestId('dev-panel-open')).toBeVisible();
-  await page.getByRole('checkbox', { name: /Tôi đã đóng các ứng dụng/ }).check();
+  await expect(page.getByTestId('ready-checklist')).toBeVisible();
+  for (const box of await page.getByTestId('ready-checklist').getByRole('checkbox').all()) await box.check();
   await page.getByRole('button', { name: 'Bắt đầu study' }).click();
   await expect(page.getByTestId('dev-phase')).toHaveText('watching');
 }
 
-test('a rule that is not bypassed still invalidates, and simulate invalidates for real', async ({ page }) => {
+test('a rule that is not bypassed warns once, then invalidates on the repeat', async ({ page }) => {
   await toRuntime(page, 'fullscreen,small-screen');
+  // The synthetic blur leaves the page focused, so the incident recovers on the next tick.
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(page.getByTestId('dev-violation-log')).toContainText('recovered:focus');
+  await expect(page.getByTestId('violation-warning')).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await expect(page.getByRole('heading', { name: 'Phiên xem không còn hợp lệ' })).toBeVisible();
+  await expect(page.getByTestId('invalid-reason')).toContainText('lần thứ hai');
   // Rendered only from the server's invalidation response.
   await expect(page.getByText('Bạn vẫn giữ suất')).toBeVisible();
   await page.getByTestId('dev-panel-open').click();

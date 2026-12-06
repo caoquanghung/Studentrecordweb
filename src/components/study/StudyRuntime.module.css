@@ -66,3 +66,15 @@
 .perspective label strong { display: block; color: #0f172a; font-size: 13px; }
 .perspective label small { display: block; margin-top: 2px; color: #475569; font-size: 12px; line-height: 1.45; }
 .perspectiveActive { border-color: #f59e0b !important; box-shadow: 0 0 0 2px rgb(245 158 11 / 25%); }
+
+/* C-09 revised: grace-period warning (C7: high contrast, large countdown, one action). */
+.warningOverlay { position: fixed; inset: 0; z-index: 2147482000; display: grid; place-items: center; padding: 16px; background: rgb(15 23 42 / 82%); }
+.warningCard { width: min(520px, 100%); display: grid; justify-items: center; gap: 12px; padding: 28px 24px; text-align: center; border: 2px solid #f59e0b; border-radius: 18px; background: white; }
+.warningCard h2 { margin: 0; color: #0f172a; font-size: 22px; }
+.warningSteps { margin: 0; padding: 0; list-style: none; color: #334155; font-size: 15px; line-height: 1.5; }
+.warningCountdown { margin: 0; color: #b45309; font-size: 18px; font-weight: 800; }
+.warningCountdown strong { font-size: 40px; font-variant-numeric: tabular-nums; }
+.warningNote { margin: 0; color: #475569; font-size: 13px; line-height: 1.5; }
+.invalidReason { padding: 10px 12px; color: #7f1d1d !important; border-radius: 10px; background: #fff1f2; }
+.checklist { display: grid; gap: 6px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.checklist legend { padding: 0 6px; color: var(--ink); font-size: 13px; font-weight: 800; }

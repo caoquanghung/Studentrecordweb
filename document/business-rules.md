@@ -62,7 +62,7 @@ Each rule gives its basis:
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
 | BR-4.1 | Pre-study can be saved only after consent. It is stored against `study_config.pre_study_version`. | C-07 | Server |
-| BR-4.2 | Field rules:<br>• age: integer 6–120<br>• gender: optional, one of the listed options<br>• education: required option<br>• major: ≤ 120 characters<br>• familiarity: 1–5<br>• priorStudy: one option<br>• videoFrequency: one option<br>• languageComfort: 1–5<br>• supportNeeds: ≤ 500 characters | Spec App. B (draft; deviations listed in status §5.3) | Server: [validation.ts](../src/lib/study/validation.ts) |
+| BR-4.2 | Field rules (pre-v2, C-20): every question is required and nothing is preselected:<br>• age: integer 6–120<br>• gender: one of the listed options ("prefer not to say" is an option)<br>• education, priorStudy, videoFrequency: one option each<br>• familiarity, languageComfort: 1–5, shown as radio rows<br>• major (≤ 120) and supportNeeds (≤ 500): text with at least 2 characters after trimming<br>The form marks every question with `*`, shows how many are answered, and scrolls to the first missing one. | C-20 (2026-12-06) | Client [QuestionFields.tsx](../src/components/study/QuestionFields.tsx); server `preStudyAnswers` |
 | BR-4.3 | Each run has its own pre-study (owner 2026-12-06): a form belongs to run index = the participant's completed runs when it was saved (`form_responses.run_index`, migration 0006). Within a run, pre-study answers survive reservation expiry: a participant whose reservation lapses gets a new assignment without repeating pre-study. | C-07; owner 2026-12-06 | Server: `savePreStudy`, `getStatus`, `requestAssignment`; D `hasCurrentPreStudy` |
 | BR-4.4 | Resubmitting pre-study within the same run overwrites that run's answers, even while an assignment is held. Earlier runs' answers are never changed. The spec's proposed lock is not implemented. | — | Server |
 | BR-4.5 | Assignment requires a submitted pre-study of the current version **for the current run** (`PRE_STUDY_REQUIRED`). The assignment records the pre-study it used in `selector_metadata.preStudyResponseId`. | Spec §4; owner 2026-12-06 | Server |
@@ -111,13 +111,14 @@ Each rule gives its basis:
 
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
-| BR-8.1 | Videos play automatically in the assigned order at 1×. The participant has no pause, seek, skip, speed, picture-in-picture or download controls. | C-13 | Client |
-| BR-8.2 | The attempt is invalidated by any of these events (reason code in brackets):<br>• hidden page [`page-hidden`]<br>• window blur [`window-blurred`]<br>• fullscreen exit [`fullscreen-exited`]<br>• leaving the page [`page-unloaded`]<br>• reload [`page-reloaded`]<br>• unexpected pause [`unexpected-pause`]<br>• seeking [`seeking-detected`]<br>• rate change [`rate-changed`]<br>• media error [`media-error`]<br>• browser offline [`connection-lost`] | C-09, C-10, C-13 | Client |
+| BR-8.1 | Videos play automatically in the assigned order at 1×. The participant has no pause, seek, skip, speed, picture-in-picture or download controls. An unintended pause, seek or speed change (media keys, headphones removed, arrow keys) is reverted at once (play again, return to the last normal position, back to 1×) and logged as `playback_reverted`, without a warning or invalidation; only a failed revert invalidates [`unexpected-pause`, `seeking-detected`, `rate-changed`]. Only a developer-perspective admin controls playback (BR-1.11). | C-13 (clarified 2026-12-06) | Client `handlePause`, `handleSeeking`, `handleRateChange` |
+| BR-8.2 | **Grace period** (C-09 revised 2026-12-06). Incidents fall into groups: **focus** (hidden page [`page-hidden`], window blur [`window-blurred`], focus lost found by a 500 ms `document.hasFocus()` poll, e.g. a macOS Space switch [`focus-lost`]), **fullscreen** [`fullscreen-exited`] and **network** (browser offline [`connection-lost`]).<br>• The first incident in a group pauses the video and shows a warning with a countdown of `STUDY_VIOLATION_GRACE_SECONDS` (5 s; network: `STUDY_NETWORK_GRACE_SECONDS`, 15 s), a flashing tab title and up to 3 quiet beeps while the page is not visible. Recovering in time resumes playback; events of the same action join the open incident.<br>• A second incident in the same group invalidates at once [`<reason>-repeat`]; not recovering in time invalidates [`not-recovered-<groups>`].<br>• `STUDY_VIOLATION_WARNINGS_PER_GROUP` (1; 0 restores immediate invalidation) sets the warning budget. The values are frozen per attempt in `policy_snapshot`.<br>• Leaving the page [`page-unloaded`] and reload [`page-reloaded`] still invalidate at once; media errors invalidate [`media-error`]. | C-09 (revised 2026-12-06) | Pure [violation-policy.ts](../src/lib/study/violation-policy.ts); client `StudyRuntime.tsx` |
 | BR-8.3 | A stall in the middle of playback longer than `STUDY_MAX_BUFFERING_SECONDS` (5 s) invalidates [`buffering-timeout`]. Waiting for a video's first frames longer than `STUDY_MAX_STARTUP_SECONDS` (15 s) invalidates [`startup-timeout`]. | Proposed (§7.4) / Default | Client |
 | BR-8.4 | Heartbeats run every `STUDY_HEARTBEAT_INTERVAL_SECONDS` (5 s) and renew the server lease. A failed heartbeat is retried. The client invalidates only when:<br>• the server rejects the attempt [`heartbeat-rejected`], or<br>• no heartbeat has succeeded for a full lease [`connection-lost`] | Spec §8.2 | Client + server |
 | BR-8.5 | If the server stops hearing from a client, the attempt becomes invalid when its lease expires [`connection_timeout`]. This is applied on the participant's next request or by the cleanup job. | Spec §8.2 | Server |
 | BR-8.6 | The "Leave site?" warning by itself does not invalidate. Actually leaving does, and the request is sent so that it outlives the page. | Default | Client |
 | BR-8.7 | Partial viewing never resumes. Every retry starts from the first video with a new attempt and empty viewing telemetry. | C-10 | Client + server |
+| BR-8.8 | **Before Start** (2026-12-06): the preparation page blocks a touch-only device, a browser without fullscreen or a window smaller than 800×550, and re-checks on resize (dev mode only warns) (C5). The confirmation screen requires a four-item checklist: Focus / Do Not Disturb on, distracting apps closed and audio checked, power connected, no other screen or desktop (C2). During playback the top bar shows the video number and the remaining minutes (C6). The invalid-attempt screen explains the reason in Vietnamese (C4). | Owner 2026-12-06 | Client `StudyFlow.tsx` (`deviceProblem`), `StudyRuntime.tsx` (`READY_CHECKLIST`, `invalidReasonMessage`) |
 
 ## 9. Consequences of invalidation
 
@@ -134,7 +135,7 @@ Each rule gives its basis:
 
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
-| BR-10.1 | Accepted event types: `attempt_started`, `playing`, `playback_checkpoint`, `buffering_started`, `buffering_ended`, `video_ended`, `post_study_submitted`. | Spec §9.2 (narrower) | Server: validation |
+| BR-10.1 | Accepted event types: `attempt_started`, `playing`, `playback_checkpoint`, `buffering_started`, `buffering_ended`, `video_ended`, `post_study_submitted`, and since 2026-12-06 `rule_warning` (`groups`, `reasons`), `rule_recovered` (`groups`, `recoveredAfterMs`) and `playback_reverted` (`kind`: pause, seek or rate). | Spec §9.2; C-09, C-13 (2026-12-06) | Server: validation |
 | BR-10.2 | Every event has a unique ID and a per-attempt sequence. Reusing an ID or sequence with different content is rejected (`EVENT_CONFLICT`). An identical retry is a no-op. | Spec §9.2 | Server |
 | BR-10.3 | Batches hold at most 100 events and 256 KiB. Events are accepted only while the attempt is active, its lease is valid and the control version matches. | Default | Server |
 | BR-10.4 | The server acknowledges a contiguous watermark (`acceptedThrough`). The client keeps unacknowledged events in IndexedDB and retries them. | Spec §9.2 | Client + server |
@@ -155,7 +156,7 @@ Each rule gives its basis:
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
 | BR-12.1 | Post-study can be saved only while the attempt is in `post_study` with a valid lease and a matching control version (`POST_STUDY_LOCKED` otherwise). | C-14 | Server |
-| BR-12.2 | Field rules:<br>• seven 1–7 scales<br>• pace: 5 options<br>• technicalProblem: 3 options<br>• distraction: 3 options<br>• two free-text answers ≤ 1000 characters | Spec App. C (draft; POST-09/10 explanations missing) | Server: validation |
+| BR-12.2 | Field rules (post-v2, C-20): every question is required and nothing is preselected:<br>• seven 1–7 scales, shown as radio rows<br>• pace: 5 options<br>• technicalProblem, distraction: 3 options each<br>• helped and improve: text ≤ 1000 with at least 2 characters after trimming (no "none" shortcut) | C-20 (2026-12-06) | Client `PostStudyForm.tsx`; server `postStudyAnswers` |
 | BR-12.3 | Each participant has one post-study record per form version and assignment. Saving again overwrites it and links it to the latest attempt. | Default | Server |
 | BR-12.4 | The strict rules stay in force while answering (BR-8.2). | C-08 | Client |
 | BR-12.5 | The server accepts drafts, but the client currently submits only the final answers. A preserved draft is not reopened after a retry. | Proposed (§8.4), not implemented | — |
@@ -215,6 +216,9 @@ Set by environment variable. Defaults are in [config.ts](../src/lib/study/config
 | `STUDY_PLAYBACK_SAMPLE_SECONDS` | 1 | BR-10.5 |
 | `STUDY_MAX_BUFFERING_SECONDS` | 5 | BR-8.3 |
 | `STUDY_MAX_STARTUP_SECONDS` | 15 | BR-8.3 |
+| `STUDY_VIOLATION_GRACE_SECONDS` | 5 | BR-8.2 (focus and fullscreen) |
+| `STUDY_NETWORK_GRACE_SECONDS` | 15 | BR-8.2 (network) |
+| `STUDY_VIOLATION_WARNINGS_PER_GROUP` | 1 (0 = invalidate at once) | BR-8.2 |
 | `STUDY_MAX_COVERAGE_GAP_SECONDS` | 5 (must exceed the sample interval) | BR-11.2 |
 | `STUDY_READINESS_TTL_SECONDS` | 120 | BR-6.6 |
 | `STUDY_READINESS_SAMPLE_BYTES` / `_TIMEOUT_SECONDS` | 1 MiB / 15 | BR-6.2 |

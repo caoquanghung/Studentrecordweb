@@ -31,7 +31,7 @@ Before **Bắt đầu study**, a dev-mode user must choose how to test; Start st
 
 | | Participant perspective | Developer perspective |
 | --- | --- | --- |
-| Client rules (BR-8.2, 8.3) | Invalidate as for a real participant | Ticked rules are only logged |
+| Client rules (BR-8.2, 8.3) | Same as a real participant: one warning per group, then invalidation; playback changes reverted | Ticked rules are only logged |
 | Viewing coverage (BR-11.2) | Checked | Skipped for this attempt |
 | Playback time ≥ 90 % (BR-13.1) | Checked | Skipped for this attempt |
 | Pause, speed, seek, seek-to-end | Hidden | Available |

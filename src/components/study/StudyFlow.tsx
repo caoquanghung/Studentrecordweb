@@ -146,7 +146,34 @@ function megabytes(bytes: number) {
   return `${(bytes / 1_048_576).toFixed(bytes < 10_485_760 ? 1 : 0)} MB`;
 }
 
+/** C5: the strict period needs a laptop-sized window with fullscreen and a precise pointer. */
+function deviceProblem(): string | null {
+  if (typeof window === 'undefined') return null;
+  const touchOnly = window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia?.('(any-pointer: fine)').matches;
+  if (touchOnly) return 'Study cần laptop hoặc máy tính có chuột/touchpad; điện thoại và máy tính bảng không được hỗ trợ.';
+  if (!document.fullscreenEnabled) return 'Trình duyệt này không cho phép chế độ toàn màn hình. Hãy dùng Chrome, Edge, Firefox hoặc Safari bản mới.';
+  if (window.innerWidth < 800 || window.innerHeight < 550) {
+    return `Cửa sổ trình duyệt đang quá nhỏ (${window.innerWidth}×${window.innerHeight}). Hãy phóng to cửa sổ tối thiểu 800×550.`;
+  }
+  return null;
+}
+
+/** Re-evaluates the device check on resize so a participant can fix the window size in place. */
+function useDeviceProblem() {
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    const update = () => setProblem(deviceProblem());
+    const frame = window.requestAnimationFrame(update);
+    window.addEventListener('resize', update);
+    return () => { window.cancelAnimationFrame(frame); window.removeEventListener('resize', update); };
+  }, []);
+  return problem;
+}
+
 function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => Promise<void> }) {
+  const device = useDeviceProblem();
+  // Dev mode keeps going on a small or headless browser, where the runtime bypasses apply.
+  const deviceBlocks = Boolean(device) && !status.policy?.devMode;
   // A package verified earlier (in this tab, or stored in OPFS before a reload) stays usable.
   const [localPrepared, setLocalPrepared] = useState(() => Boolean(status.combination
     && hasPreparedPackage(status.participantId ?? '', status.combination.id, status.combination.version)));
@@ -285,7 +312,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
       setAudioMessage(error instanceof Error ? error.message : 'Không thể phát âm thử.');
     }
   }
-  const canContinue = ready && audioConfirmed;
+  const canContinue = ready && audioConfirmed && !deviceBlocks;
   return <StudyPanel eyebrow="Chuẩn bị nội dung" title="Playlist của bạn đã được giữ chỗ" description="Chuẩn bị toàn bộ điều kiện trước khi bắt đầu. Việc tải video không kéo dài thời hạn giữ suất.">
     <div className={styles.stack}>
       <div className={styles.assignment}>
@@ -321,6 +348,7 @@ function Preparation({ status, refresh }: { status: StudyStatus; refresh: () => 
         <label className={styles.audioCheck}><input type="checkbox" disabled={!audioTested} checked={audioConfirmed} onChange={(event) => setAudioConfirmed(event.target.checked)} /><span>Tôi nghe rõ âm thử ở mức âm lượng phù hợp.</span></label>
       </div>
       <div className={participantStyles.notice}><Icon name="shield" /><div><strong>Khi nào quy tắc nghiêm ngặt bắt đầu?</strong>Chỉ sau khi bạn vào màn hình study và bấm “Bắt đầu study”. Hãy hoàn tất kiểm tra âm thanh, đóng ứng dụng gây xao nhãng và cắm sạc trước đó.</div></div>
+      {device && <div className={`${participantStyles.notice} ${participantStyles.error}`} role="alert" data-testid="device-problem"><Icon name="warning" /><span>{device}{status.policy?.devMode ? ' (Dev mode: vẫn cho tiếp tục.)' : ''}</span></div>}
       <div className={participantStyles.actions}><Link className={participantStyles.primary} aria-disabled={!canContinue} tabIndex={canContinue ? 0 : -1} href={canContinue ? `/study/run?source=${source}` : '#'} onClick={(event) => { if (!canContinue) event.preventDefault(); }}>Tiếp tục đến màn hình study <Icon name="chevron" size={17} /></Link></div>
     </div>
   </StudyPanel>;

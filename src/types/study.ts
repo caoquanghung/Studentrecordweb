@@ -105,6 +105,8 @@ export interface StudyAttempt {
   sourceMode: SourceMode;
   currentVideoSequence: number;
   leaseExpiresAt: string;
+  /** Reason code of an invalid attempt; the invalid screen explains it (C4). */
+  invalidationReason?: string | null;
 }
 
 export interface StudyStatus {
@@ -131,6 +133,10 @@ export interface StudyStatus {
     playbackSampleSeconds: number;
     maxBufferingSeconds: number;
     maxStartupSeconds: number;
+    /** Grace periods and warning budget of the violation policy (C-09 revised). */
+    violationGraceSeconds: number;
+    networkGraceSeconds: number;
+    violationWarningsPerGroup: number;
     readinessSampleBytes: number;
     readinessTimeoutSeconds: number;
     streamBitrateMargin: number;

@@ -7,6 +7,7 @@ import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-rol
 import {
   latestPlayback,
   participantDisplayName,
+  warningSummary,
   progressStep,
   type AdminAuditRow,
   type AdminParticipantLive,
@@ -84,6 +85,7 @@ function mapAttempt(row: Row): StudyAttempt {
     controlVersion: number(row.control_version), status: text(row.status) as StudyAttempt['status'],
     sourceMode: text(row.source_mode) as SourceMode, currentVideoSequence: number(row.current_video_sequence),
     leaseExpiresAt: iso(row.lease_expires_at),
+    invalidationReason: row.invalidation_reason ? text(row.invalidation_reason) : null,
   };
 }
 
@@ -212,6 +214,9 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     playbackSampleSeconds: runtimeConfig.playbackSampleSeconds,
     maxBufferingSeconds: runtimeConfig.maxBufferingSeconds,
     maxStartupSeconds: runtimeConfig.maxStartupSeconds,
+    violationGraceSeconds: runtimeConfig.violationGraceSeconds,
+    networkGraceSeconds: runtimeConfig.networkGraceSeconds,
+    violationWarningsPerGroup: runtimeConfig.violationWarningsPerGroup,
     readinessSampleBytes: runtimeConfig.readinessSampleBytes,
     readinessTimeoutSeconds: runtimeConfig.readinessTimeoutSeconds,
     streamBitrateMargin: runtimeConfig.streamBitrateMargin,
@@ -256,6 +261,10 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     if (number(snapshot.playbackSampleSeconds) > 0) policy.playbackSampleSeconds = number(snapshot.playbackSampleSeconds);
     if (number(snapshot.maxBufferingSeconds) > 0) policy.maxBufferingSeconds = number(snapshot.maxBufferingSeconds);
     if (number(snapshot.maxStartupSeconds) > 0) policy.maxStartupSeconds = number(snapshot.maxStartupSeconds);
+    // A running attempt keeps the violation policy it started with.
+    if (number(snapshot.violationGraceSeconds) > 0) policy.violationGraceSeconds = number(snapshot.violationGraceSeconds);
+    if (number(snapshot.networkGraceSeconds) > 0) policy.networkGraceSeconds = number(snapshot.networkGraceSeconds);
+    if (snapshot.violationWarningsPerGroup !== undefined) policy.violationWarningsPerGroup = number(snapshot.violationWarningsPerGroup);
     if (number(snapshot.connectionTimeoutSeconds) > 0) policy.connectionTimeoutSeconds = number(snapshot.connectionTimeoutSeconds);
     if (snapshot.devPerspective === 'participant' || snapshot.devPerspective === 'developer') {
       policy.devPerspective = snapshot.devPerspective;
@@ -464,6 +473,9 @@ export async function startAttempt(
     playbackSampleSeconds: config.playbackSampleSeconds,
     maxBufferingSeconds: config.maxBufferingSeconds,
     maxStartupSeconds: config.maxStartupSeconds,
+    violationGraceSeconds: config.violationGraceSeconds,
+    networkGraceSeconds: config.networkGraceSeconds,
+    violationWarningsPerGroup: config.violationWarningsPerGroup,
     maxCoverageGapSeconds: config.maxCoverageGapSeconds,
     // Read by study_retry_deadline() when this attempt is invalidated (BR-9.6).
     retryGraceSeconds: config.retryGraceSeconds,
@@ -1256,6 +1268,10 @@ export async function adminParticipantLive(context: AuthContext, id: string): Pr
       payload: jsonObject(row.payload),
     }));
     const position = latestPlayback(recentEvents);
+    const warningEvents = liveAttempt ? await sql`SELECT sequence, event_type FROM telemetry_events
+      WHERE attempt_id = ${text(latest.attempt_id)}::uuid
+        AND event_type IN ('rule_warning', 'rule_recovered', 'playback_reverted');` : [];
+    const warnings = warningSummary(warningEvents.map((row) => ({ sequence: number(row.sequence), eventType: text(row.event_type) })));
     const video = position ? (await sql`SELECT title, sequence FROM combination_videos
       WHERE combination_id = ${text(latest.combination_id)}::uuid AND combination_version = ${number(latest.combination_version)}
         AND video_id::text = ${position.videoId} LIMIT 1;`)[0] : undefined;
@@ -1272,6 +1288,7 @@ export async function adminParticipantLive(context: AuthContext, id: string): Pr
       } : null,
       lastEventAt: recentEvents[0]?.receivedAt ?? null,
       recentEvents,
+      ...warnings,
     };
   }
   return {

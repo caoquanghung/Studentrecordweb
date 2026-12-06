@@ -134,6 +134,7 @@ export function AdminParticipantLive({ participantId }: { participantId: string 
           <div><dt>Đang xem</dt><dd data-testid="live-playback">{current.playback ? `Video ${current.playback.videoSequence != null ? current.playback.videoSequence + 1 : '?'}/${current.assignment.videoCount} · ${current.playback.videoTitle ?? current.playback.videoId} · ${current.playback.mediaTime.toFixed(0)}s` : '—'}</dd></div>
           <div><dt>Lease còn</dt><dd>{attempt ? formatSeconds(leaseLeft) : '—'}</dd></div>
           <div><dt>Event gần nhất</dt><dd>{lastEventAge == null ? '—' : `${lastEventAge}s trước`}</dd></div>
+          <div><dt>Cảnh báo</dt><dd data-testid="live-warnings">{current.warnings}{current.warningActive ? ' · ⚠ đang cảnh báo' : ''}{current.playbackReverts ? ` · ${current.playbackReverts} lần tự hoàn tác video` : ''}</dd></div>
         </dl>
         {current.recentEvents.length > 0 && <div className={styles.tableWrap}><table><thead><tr><th>#</th><th>Event</th><th>Lúc</th><th>Payload</th></tr></thead><tbody>
           {current.recentEvents.map((event) => <tr key={event.sequence}><td>{event.sequence}</td><td>{event.eventType}</td><td>{time(event.receivedAt)}</td><td><code>{JSON.stringify(event.payload)}</code></td></tr>)}

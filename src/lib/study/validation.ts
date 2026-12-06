@@ -146,6 +146,10 @@ export function telemetryEvents(value: unknown): TelemetryEvent[] {
     'playing',
     'post_study_submitted',
     'video_ended',
+    // C-09 revised / C-13 clarified (2026-12-06): warnings, recoveries and reverted playback changes.
+    'rule_warning',
+    'rule_recovered',
+    'playback_reverted',
   ]);
   const events = value.map((entry) => {
     const item = requireObject(entry);
