@@ -331,3 +331,19 @@ Then run `npm run test:db`.
 - [ ] Approve final study forms/media and calibrate thresholds before data collection.
 
 For an enabled test run, first add an isolated database to Preview or test locally against a Neon branch; never run race tests against production.
+
+## 11. Checklist before real data collection
+
+Since 2026-12-06 testing runs against the production database (owner decision), so test data and debug settings must be cleared before the first real participant.
+
+- [ ] **Turn off admin debug mode:** delete `STUDENTWEB_ADMIN_DEV_MODE` in Vercel (Production), then **Redeploy**. Vercel reads variables only at deploy time.
+- [ ] **Clean up test data.** Test runs (dev mode, admin runs) are stored in production and **count toward quota**. Find them by:
+  - `attempts.policy_snapshot->>'devMode' = 'true'` (attempts started in debug mode);
+  - `form_responses.timing->>'devAutofill' = 'true'` (autofilled forms);
+  - invitations with `source = 'admin'` and `invited_by = accepted_by` (admins who joined without an invitation).
+
+  Either mark those participants as **test** on their detail page (exports then leave them out, but quota still counts them), or delete them before the start date so quota is exact. A deletion is irreversible: export first.
+- [ ] **Local dev mode:** `.env.development.local` enables dev mode against the production database, so every local `npm run dev` writes production rows. Delete the file, or point it at an isolated Neon branch (dev-mode.md §2).
+- [ ] **No relaxed thresholds on Vercel:** `STUDY_MAX_COVERAGE_GAP_SECONDS` and `STUDY_MIN_PLAYBACK_RATIO` are independent of dev mode and relax viewing checks for everyone. They must stay unset (defaults 5 s and 0.9) or at their calibrated values.
+- [ ] **Admin participation:** admins can still do the study without an invitation (BR-1.5). Mark any admin who does as a test participant.
+- [ ] **Quota baseline:** on `/admin/combinations`, check that `completed + held` is 0 (or the intended value) for every enabled combination after cleanup.
