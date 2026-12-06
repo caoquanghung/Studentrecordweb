@@ -84,6 +84,17 @@ function loadCoverage() {
   return exported.exports;
 }
 
+const adminRolesSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/admin-roles.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadAdminRoles() {
+  const exported = { exports: {} };
+  vm.runInNewContext(adminRolesSource, { module: exported, exports: exported.exports });
+  return exported.exports;
+}
+
 function loadSelector() {
   const exported = { exports: {} };
   vm.runInNewContext(selectorSource, { module: exported, exports: exported.exports });
@@ -117,6 +128,7 @@ function fixture() {
         }) };
       }
       if (name === '@/lib/study/errors') return { StudyError };
+      if (name === '@/lib/study/admin-roles') return loadAdminRoles();
       if (name === '@/lib/study/assignment-selector') return loadSelector();
       if (name === '@/lib/study/viewing-coverage') return loadCoverage();
       if (name === '@/lib/study/invitation-links') return loadLinks();
@@ -461,4 +473,20 @@ test('an admin joins without an invitation while a student still needs one', () 
   const student = api.demoStatus('uninvited.student@example.com', 'student');
   assert.equal(student.invited, false);
   assert.throws(() => api.demoBootstrap('uninvited.student@example.com', 'student'), expectCode('INVITATION_REQUIRED'));
+});
+
+test('admins grant and remove the admin role by email, never their own or the built-in one', () => {
+  const api = fixture();
+  const actor = 'researcher.demo@example.com';
+  let admins = api.demoGrantAdmin(actor, 'helper@example.com');
+  assert.deepEqual(JSON.parse(JSON.stringify(admins.map((row) => row.email))), ['helper@example.com', actor]);
+  assert.equal(admins.find((row) => row.email === actor).isSelf, true);
+  assert.equal(api.demoGrantAdmin(actor, 'helper@example.com').length, 2, 'granting twice is a no-op');
+
+  assert.throws(() => api.demoRevokeAdmin(actor, actor), expectCode('ADMIN_SELF_REVOKE'));
+  assert.throws(() => api.demoRevokeAdmin('helper@example.com', actor), expectCode('ADMIN_ROLE_FROM_CLERK'));
+  assert.throws(() => api.demoRevokeAdmin(actor, 'nobody@example.com'), expectCode('ADMIN_NOT_FOUND'));
+
+  admins = api.demoRevokeAdmin(actor, 'helper@example.com');
+  assert.deepEqual(JSON.parse(JSON.stringify(admins.map((row) => row.email))), [actor]);
 });

@@ -9,6 +9,7 @@ import type {
   TelemetryEvent,
 } from '@/types/study';
 import { devPolicyFields, getStudyConfig } from '@/lib/study/config';
+import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
 import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
@@ -93,6 +94,8 @@ interface DemoState {
   invitationLinks: DemoInvitationLink[];
   participants: Map<string, DemoParticipant>;
   combinations: Combination[];
+  /** Emails granted admin from the admin UI (BR-1.10); optional for hot-reloaded state. */
+  adminGrants?: Array<{ email: string; grantedBy: string; grantedAt: string }>;
   /** Generated counterbalanced designs (BR-15.9); optional so state from before survives hot reload. */
   designs?: Array<Record<string, unknown>>;
   /** Integrity of generated videos by video ID; other demo videos use DEMO_MEDIA. */
@@ -501,6 +504,46 @@ export function demoComplete(email: string, attemptId: string, controlVersion: n
   combination.completedCount += 1;
   combination.heldCount = Math.max(0, combination.heldCount - 1);
   return { completed: true, attempt: clone(attempt), assignment: clone(item.assignment) };
+}
+
+/** The built-in demo admin, whose role comes from the demo identity rather than a grant. */
+const DEMO_BUILT_IN_ADMIN = 'researcher.demo@example.com';
+
+export function demoAdmins(actorEmail: string): AdminListEntry[] {
+  const grants = state.adminGrants ?? [];
+  const entries: AdminListEntry[] = [
+    { email: DEMO_BUILT_IN_ADMIN, status: 'active', grantedAt: null, grantedBy: null, isSelf: actorEmail === DEMO_BUILT_IN_ADMIN },
+    ...grants.filter((item) => item.email !== DEMO_BUILT_IN_ADMIN).map((item) => ({
+      email: item.email, status: 'active' as const, grantedAt: item.grantedAt, grantedBy: item.grantedBy,
+      isSelf: item.email === actorEmail,
+    })),
+  ];
+  return entries.sort((left, right) => left.email.localeCompare(right.email));
+}
+
+export function demoGrantAdmin(actorEmail: string, email: string) {
+  state.adminGrants ??= [];
+  if (email !== DEMO_BUILT_IN_ADMIN && !state.adminGrants.some((item) => item.email === email)) {
+    state.adminGrants.push({ email, grantedBy: actorEmail, grantedAt: now().toISOString() });
+  }
+  return demoAdmins(actorEmail);
+}
+
+export function demoRevokeAdmin(actorEmail: string, email: string) {
+  const grants = state.adminGrants ?? [];
+  const builtIn = email === DEMO_BUILT_IN_ADMIN;
+  const rejection = adminRevokeRejection({
+    actorEmail, targetEmail: email,
+    targetIsAdmin: builtIn || grants.some((item) => item.email === email),
+    targetHasGrant: grants.some((item) => item.email === email),
+    // The built-in demo admin stands in for a Clerk-claim admin: it cannot be removed here.
+    targetClerkAdmin: builtIn,
+  });
+  if (rejection) {
+    throw new StudyError(rejection === 'ADMIN_NOT_FOUND' ? 404 : 409, rejection, 'The admin role cannot be removed.');
+  }
+  state.adminGrants = grants.filter((item) => item.email !== email);
+  return demoAdmins(actorEmail);
 }
 
 export function demoAdminInvitations() { return clone(state.invitations); }

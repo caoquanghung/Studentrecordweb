@@ -82,7 +82,7 @@ if (command === 'verify') {
       'app_users','invitations','participants','study_config','consents','combinations',
       'combination_versions','combination_videos','assignments','readiness_results',
       'attempts','form_responses','telemetry_events','idempotency_keys','admin_audit_log',
-      'invitation_links'
+      'invitation_links','admin_grants'
     ] LOOP
       IF to_regclass('public.' || object_name) IS NULL THEN
         RAISE EXCEPTION 'Missing table: %', object_name;

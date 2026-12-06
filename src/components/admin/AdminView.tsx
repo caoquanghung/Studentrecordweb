@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Icon } from '@/components/ui/Icon';
+import { studyErrorMessage } from '@/lib/study/error-messages';
 import { AdminShell } from './AdminShell';
 import { CounterbalancePanel } from './CounterbalancePanel';
 import styles from './AdminView.module.css';
 
-export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports';
+export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports' | 'admins';
 
 interface InvitationRow { id: string; email: string; status: string; deliveryStatus: string; source: string; createdAt: string | null; acceptedAt: string | null }
 interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; updatedAt: string }
@@ -35,8 +36,8 @@ export function AdminView({ section }: { section: AdminSection }) {
   const [combinationQuota, setCombinationQuota] = useState('10');
   const [busy, setBusy] = useState(false);
   useEffect(() => { void loadAdminData().then(setData).catch((cause) => setError((cause as Error).message)); }, []);
-  const title = { overview: 'Tổng quan study', invitations: 'Quản lý lời mời', combinations: 'Combination và quota', participants: 'Người tham gia', exports: 'Xuất dữ liệu nghiên cứu' }[section];
-  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Người tham gia vào study bằng lời mời qua email hoặc bằng link tham gia; cả hai đều phải đăng nhập bằng email đã xác minh.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.' }[section];
+  const title = { overview: 'Tổng quan study', invitations: 'Quản lý lời mời', combinations: 'Combination và quota', participants: 'Người tham gia', exports: 'Xuất dữ liệu nghiên cứu', admins: 'Quản trị viên' }[section];
+  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Người tham gia vào study bằng lời mời qua email hoặc bằng link tham gia; cả hai đều phải đăng nhập bằng email đã xác minh.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.', admins: 'Cấp hoặc gỡ quyền admin theo email. Email chưa từng đăng nhập sẽ thành admin ở lần đăng nhập đầu tiên.' }[section];
   const active = section === 'overview' ? '/admin' : `/admin/${section}`;
   async function invite() {
     if (!email.trim()) return;
@@ -94,6 +95,7 @@ export function AdminView({ section }: { section: AdminSection }) {
     {data && section === 'invitations' && <><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Mời participant</h2><p>Lời mời không giữ trước quota.</p></div><div className={styles.toolbar}><input className={styles.input} type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="student@example.com" /><button className={styles.primary} type="button" disabled={busy || !email.trim()} onClick={() => void invite()}><Icon name="mail" size={15} />{busy ? 'Đang gửi…' : 'Gửi lời mời'}</button></div></div><InvitationTable rows={data.invitations} /></section><InvitationLinksPanel onChange={() => void loadAdminData().then(setData)} /></>}
     {data && section === 'combinations' && <><CounterbalancePanel otherEnabled={data.combinations.filter((row) => row.enabled).length} onCreated={() => void loadAdminData().then(setData)} /><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Tạo combination placeholder</h2><p>Placeholder mới luôn bị tạm ngưng cho đến khi pipeline cung cấp version có video hợp lệ; quota được bảo vệ bởi server.</p></div><div className={styles.toolbar}><input className={styles.input} value={combinationTitle} onChange={(event) => setCombinationTitle(event.target.value)} placeholder="Tên combination" /><input className={styles.select} type="number" min="0" value={combinationQuota} onChange={(event) => setCombinationQuota(event.target.value)} aria-label="Target quota" /><button className={styles.primary} type="button" disabled={busy || !combinationTitle.trim()} onClick={() => void createCombination()}>Tạo</button></div></div></section><CombinationTable rows={data.combinations} busy={busy} onPatch={(id, patch) => void patchCombination(id, patch)} /></>}
     {data && section === 'participants' && <ParticipantTable rows={data.participants} />}
+    {data && section === 'admins' && <AdminsPanel />}
     {data && section === 'exports' && <section className={styles.exportGrid}><article className={styles.exportCard}><Icon name="export" /><h2>CSV package</h2><p>Nhiều bảng dành cho phân tích: participant, assignment, questionnaire và telemetry hợp lệ. Dữ liệu nhận dạng được tách riêng.</p><button className={styles.primary} type="button" onClick={() => exportData('csv')}>Tải CSV package</button></article><article className={styles.exportCard}><Icon name="database" /><h2>JSON có cấu trúc</h2><p>Giữ quan hệ lồng nhau, phiên bản form/content/algorithm, timestamp và metadata của export.</p><button className={styles.primary} type="button" onClick={() => exportData('json')}>Tải JSON</button></article></section>}
   </AdminShell>;
 }
@@ -190,5 +192,68 @@ function InvitationLinksPanel({ onChange }: { onChange: () => void }) {
       <td>{new Date(link.createdAt).toLocaleString('vi-VN')}</td>
       <td>{link.status !== 'revoked' && <button className={styles.danger} type="button" disabled={busy} onClick={() => void revoke(link.id)}>Thu hồi</button>}</td>
     </tr>)}</tbody></table></div>
+  </section>;
+}
+
+interface AdminRow { email: string; status: 'active' | 'pending'; grantedAt: string | null; grantedBy: string | null; isSelf: boolean }
+
+async function adminsRequest(method: 'GET' | 'POST' | 'DELETE', email?: string) {
+  const response = await fetch('/api/admin/admins', {
+    method,
+    cache: 'no-store',
+    headers: email ? { 'content-type': 'application/json' } : undefined,
+    body: email ? JSON.stringify({ email }) : undefined,
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(adminErrorMessage(body.code, body.error));
+  return (body.data ?? body) as AdminRow[];
+}
+
+function adminErrorMessage(code: string | undefined, fallback: string | undefined) {
+  // Shared Vietnamese texts (error-messages.ts); unknown codes fall back to the server text.
+  return code && code in ADMIN_ERROR_CODES ? studyErrorMessage(code) : fallback ?? 'Không thể cập nhật danh sách admin.';
+}
+
+const ADMIN_ERROR_CODES = { ADMIN_SELF_REVOKE: 1, ADMIN_ROLE_FROM_CLERK: 1, ADMIN_NOT_FOUND: 1, INVALID_EMAIL: 1 };
+
+/** BR-1.10: grant or remove the admin role by email. */
+function AdminsPanel() {
+  const [rows, setRows] = useState<AdminRow[] | null>(null);
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const run = useCallback(async (operation: () => Promise<AdminRow[]>) => {
+    setBusy(true); setMessage('');
+    try { setRows(await operation()); } catch (cause) { setMessage((cause as Error).message); } finally { setBusy(false); }
+  }, []);
+  useEffect(() => { void adminsRequest('GET').then(setRows).catch((cause) => setMessage((cause as Error).message)); }, []);
+  async function grant() {
+    const value = email.trim();
+    if (!value) return;
+    await run(() => adminsRequest('POST', value));
+    setEmail('');
+  }
+  async function revoke(row: AdminRow) {
+    if (!window.confirm(`Gỡ quyền admin của ${row.email}?`)) return;
+    await run(() => adminsRequest('DELETE', row.email));
+  }
+  return <section className={styles.panel}>
+    <div className={styles.panelHeader}>
+      <div><h2>Thêm admin</h2><p>Admin có toàn quyền: lời mời, combination, dữ liệu participant và xuất dữ liệu.</p></div>
+      <form className={styles.toolbar} onSubmit={(event) => { event.preventDefault(); void grant(); }}>
+        <input className={styles.input} type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="admin@example.com" aria-label="Email admin mới" data-testid="admin-grant-email" />
+        <button className={styles.primary} type="submit" disabled={busy || !email.trim()} data-testid="admin-grant-submit"><Icon name="shield" size={15} />{busy ? 'Đang lưu…' : 'Thêm admin'}</button>
+      </form>
+    </div>
+    {message && <p className={styles.message}>{message}</p>}
+    {!rows ? <p className={styles.empty}>Đang tải danh sách admin…</p> : <div className={styles.tableWrap}><table className={styles.table} data-testid="admin-list">
+      <thead><tr><th>Email</th><th>Trạng thái</th><th>Cấp bởi</th><th></th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row.email}>
+        <td>{row.email}{row.isSelf ? ' (bạn)' : ''}</td>
+        <td><span className={`${styles.badge} ${row.status === 'active' ? styles.complete : styles.waiting}`}>{row.status === 'active' ? 'Đang là admin' : 'Chờ đăng nhập'}</span></td>
+        <td>{row.grantedBy ?? '—'}</td>
+        <td>{!row.isSelf && <button className={styles.button} type="button" disabled={busy} onClick={() => void revoke(row)} data-testid={`admin-revoke-${row.email}`}>Gỡ quyền</button>}</td>
+      </tr>)}</tbody>
+    </table></div>}
   </section>;
 }

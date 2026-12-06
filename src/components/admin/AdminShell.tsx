@@ -12,6 +12,7 @@ const items: { href: string; label: string; icon: IconName }[] = [
   { href: '/admin/combinations', label: 'Combinations', icon: 'list' },
   { href: '/admin/participants', label: 'Người tham gia', icon: 'users' },
   { href: '/admin/exports', label: 'Xuất dữ liệu', icon: 'export' },
+  { href: '/admin/admins', label: 'Quản trị viên', icon: 'shield' },
 ];
 
 export function AdminShell({ active, title, description, mode, actions, children }: { active: string; title: string; description: string; mode?: string; actions?: ReactNode; children: ReactNode }) {

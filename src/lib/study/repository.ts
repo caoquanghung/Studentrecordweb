@@ -2,7 +2,8 @@ import 'server-only';
 
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
-import type { AuthContext, SessionContext } from '@/lib/auth';
+import { clerkUserIsAdmin, type AuthContext, type SessionContext } from '@/lib/auth';
+import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
 import { devModeFor, devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
@@ -710,6 +711,73 @@ export async function adminRevokeInvitationLink(context: AuthContext, id: string
   if (!rows[0]) throw new StudyError(404, 'INVITATION_LINK_NOT_FOUND', 'Invitation link not found.');
   await recordAdminAudit(context, 'invitation_link.revoked', 'invitation_link', id);
   return mapInvitationLink(rows[0]);
+}
+
+/** Admins (database role) and granted emails not yet promoted (BR-1.10). */
+export async function adminAdmins(context: AuthContext): Promise<AdminListEntry[]> {
+  if (context.demo) return demo.demoAdmins(context.email);
+  const sql = getDb();
+  const rows = await sql`SELECT COALESCE(u.normalized_email, g.normalized_email) AS email,
+      COALESCE(u.role = 'admin', FALSE) AS is_admin, g.granted_at, gu.normalized_email AS granted_by
+    FROM app_users u FULL OUTER JOIN admin_grants g ON g.normalized_email = u.normalized_email
+    LEFT JOIN app_users gu ON gu.id = g.granted_by
+    WHERE u.role = 'admin' OR g.normalized_email IS NOT NULL
+    ORDER BY 1 LIMIT 500;`;
+  return rows.map((row) => ({
+    email: text(row.email),
+    status: row.is_admin ? 'active' : 'pending',
+    grantedAt: row.granted_at ? iso(row.granted_at) : null,
+    grantedBy: row.granted_by ? text(row.granted_by) : null,
+    isSelf: text(row.email) === context.email,
+  }));
+}
+
+/** Grants the admin role to an email; an existing account is promoted at once (BR-1.10). */
+export async function adminGrantAdmin(context: AuthContext, email: string) {
+  if (context.demo) return demo.demoGrantAdmin(context.email, email);
+  const sql = getDb();
+  const rows = await sql`WITH grant_row AS (
+      INSERT INTO admin_grants (normalized_email, granted_by) VALUES (${email}, ${context.userId})
+      ON CONFLICT (normalized_email) DO NOTHING RETURNING 1
+    ), promoted AS (
+      UPDATE app_users SET role = 'admin', updated_at = NOW()
+      WHERE normalized_email = ${email} AND role <> 'admin' RETURNING 1
+    ) SELECT (SELECT COUNT(*) FROM grant_row)::integer AS granted, (SELECT COUNT(*) FROM promoted)::integer AS promoted;`;
+  await recordAdminAudit(context, 'admin.granted', 'admin', email, {
+    newGrant: number(rows[0]?.granted) > 0,
+    promotedExistingAccount: number(rows[0]?.promoted) > 0,
+  });
+  return adminAdmins(context);
+}
+
+/** Removes the admin role from an email: deletes its grant and demotes the account (BR-1.10). */
+export async function adminRevokeAdmin(context: AuthContext, email: string) {
+  if (context.demo) return demo.demoRevokeAdmin(context.email, email);
+  const sql = getDb();
+  const targets = await sql`SELECT u.id, COALESCE(u.role = 'admin', FALSE) AS is_admin,
+      EXISTS (SELECT 1 FROM admin_grants g WHERE g.normalized_email = ${email}) AS has_grant
+    FROM (SELECT 1) one LEFT JOIN app_users u ON u.normalized_email = ${email};`;
+  const target = targets[0];
+  const userId = target?.id ? text(target.id) : null;
+  const targetIsAdmin = Boolean(target?.is_admin);
+  // A deleted Clerk user cannot hold the claim; any other Clerk failure surfaces as an error.
+  const targetClerkAdmin = userId && targetIsAdmin
+    ? await clerkUserIsAdmin(userId).catch((cause) => {
+      if ((cause as { status?: number })?.status === 404) return false;
+      throw cause;
+    })
+    : false;
+  const rejection = adminRevokeRejection({
+    actorEmail: context.email, targetEmail: email, targetIsAdmin,
+    targetHasGrant: Boolean(target?.has_grant), targetClerkAdmin,
+  });
+  if (rejection) {
+    throw new StudyError(rejection === 'ADMIN_NOT_FOUND' ? 404 : 409, rejection, 'The admin role cannot be removed.');
+  }
+  await sql`WITH removed AS (DELETE FROM admin_grants WHERE normalized_email = ${email} RETURNING 1)
+    UPDATE app_users SET role = 'student', updated_at = NOW() WHERE normalized_email = ${email} AND role = 'admin';`;
+  await recordAdminAudit(context, 'admin.revoked', 'admin', email);
+  return adminAdmins(context);
 }
 
 export async function adminInvitations(context: AuthContext) {

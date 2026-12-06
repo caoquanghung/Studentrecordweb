@@ -21,8 +21,10 @@ function isParticipantHome(request: NextRequest) {
 async function isAdmin(userId: string, sessionClaims: unknown) {
   if (roleFromClaims(sessionClaims) === 'admin') return true;
   if (!isDbConfigured) return false;
-  const rows = await getDb()`SELECT role FROM app_users WHERE id = ${userId} LIMIT 1;`;
-  return rows[0]?.role === 'admin';
+  const rows = await getDb()`SELECT 1 FROM app_users u WHERE u.id = ${userId}
+    AND (u.role = 'admin' OR EXISTS (SELECT 1 FROM admin_grants g WHERE g.normalized_email = u.normalized_email))
+    LIMIT 1;`;
+  return Boolean(rows[0]);
 }
 
 const configuredMiddleware = isClerkConfigured() ? clerkMiddleware(async (auth, request) => {

@@ -6,6 +6,7 @@ export const APP_PERMISSIONS = [
   'combinations:manage',
   'study-data:read',
   'study-data:export',
+  'admins:manage',
 ] as const;
 
 export type AppPermission = (typeof APP_PERMISSIONS)[number];

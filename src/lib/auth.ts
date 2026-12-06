@@ -35,8 +35,12 @@ async function configuredIdentity(): Promise<AuthContext> {
   let role = roleFromClaims(session.sessionClaims);
   if (isDbConfigured) {
     const sql = getDb();
-    const rows = await sql`SELECT role FROM app_users WHERE id = ${session.userId} LIMIT 1;`;
-    if (rows[0]?.role === 'admin') role = 'admin';
+    // Admin through the database role or a grant from the admin UI (BR-1.10, migration 0007);
+    // a grant also promotes an account that signs in for the first time.
+    const rows = await sql`SELECT
+        COALESCE((SELECT role = 'admin' FROM app_users WHERE id = ${session.userId}), FALSE)
+        OR EXISTS (SELECT 1 FROM admin_grants WHERE normalized_email = ${normalizeEmail(primary)}) AS is_admin;`;
+    if (rows[0]?.is_admin) role = 'admin';
     await sql`INSERT INTO app_users (id, email, normalized_email, role)
       VALUES (${session.userId}, ${normalizeEmail(primary)}, ${normalizeEmail(primary)}, ${role})
       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email,
@@ -110,4 +114,11 @@ export async function requirePermission(request: Request, permission: AppPermiss
     throw new StudyError(403, 'FORBIDDEN', 'You do not have permission to perform this action.');
   }
   return context;
+}
+
+/** Whether the Clerk user carries the admin claim (`publicMetadata.appRole`), which only Clerk can remove. */
+export async function clerkUserIsAdmin(userId: string) {
+  const client = await clerkClient();
+  const user = await client.users.getUser(userId);
+  return roleFromClaims({ publicMetadata: user.publicMetadata }) === 'admin';
 }
