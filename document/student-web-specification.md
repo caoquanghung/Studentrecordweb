@@ -15,12 +15,10 @@ Student Web supports a remote HCI user study in which invited participants watch
 Sources:
 
 - [Project specification](../../project_specification.md).
-- [Initial requirements](requirement.md).
-- [Earlier use-case specification](use-case-specification.md).
-- [Earlier use-case diagram](use-case-diagram.md) and [diagram source](use-case-diagram.mmd).
+- Initial requirements, an earlier use-case specification (v0.1) and its use-case diagram. They were superseded by this document and removed from the repository on 2026-12-06; they remain in git history.
 - The owner's two interview responses on 2026-11-09.
 
-The interview decisions below take precedence over conflicting assumptions in the earlier use-case draft. Those source documents are preserved. This document is the proposed implementation baseline after owner review.
+The interview decisions below take precedence over conflicting assumptions in the earlier use-case draft. This document is the proposed implementation baseline after owner review.
 
 Labels used throughout:
 

@@ -25,13 +25,9 @@ Resolve conflicts in this order:
    - [document/business-rules.md](document/business-rules.md): the enforced rules (BR-x.y), grouped by workflow stage. Update it whenever a rule changes.
 4. [note/config.md](note/config.md): deployment, environment state and resource identifiers.
 
-These are **historical inputs only**:
+Historical inputs: `../docs/project_specification.md` (original brief, outside this repo). The raw requirement notes, the v0.1 use-case specification and its diagram were removed on 2026-12-06 as superseded (still in git history).
 
-- `../docs/project_specification.md` (original brief)
-- [document/requirement.md](document/requirement.md) (raw notes)
-- [document/use-case-specification.md](document/use-case-specification.md) v0.1 and the use-case diagram
-
-The v0.1 use-case specification contradicts v1.2 in the following ways. Do not reintroduce its behavior:
+The v0.1 use-case specification contradicted the spec in the following ways. Do not reintroduce its behavior:
 
 - **ZIP and the speed gate:** v0.1 says ZIP cannot bypass the speed gate. v1.2 allows ZIP without streaming-level bandwidth (C-15, C-16).
 - **Resume:** v0.1 resumes from checkpoints. v1.2 never resumes; every interruption requires a full replay (C-10).
