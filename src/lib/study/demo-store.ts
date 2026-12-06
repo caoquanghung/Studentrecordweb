@@ -10,6 +10,16 @@ import type {
 } from '@/types/study';
 import { devPolicyFields, getStudyConfig } from '@/lib/study/config';
 import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
+import {
+  latestPlayback,
+  progressStep,
+  type AdminAuditRow,
+  type AdminParticipantLive,
+  type AdminRunSummary,
+  type AdminSessionRow,
+  type LiveEvent,
+  type ParticipantAction,
+} from '@/lib/study/admin-participants';
 import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
@@ -72,6 +82,8 @@ interface DemoParticipant {
   completedRuns?: number;
   /** Run index the stored `preStudy` was submitted for. */
   preStudyRun?: number;
+  /** Marked as test data by an admin; left out of exports by default (BR-15.15). */
+  isTest?: boolean;
   /** Grace extensions used by the current assignment (BR-9.6). */
   retryExtensions?: number;
 }
@@ -96,6 +108,8 @@ interface DemoState {
   combinations: Combination[];
   /** Emails granted admin from the admin UI (BR-1.10); optional for hot-reloaded state. */
   adminGrants?: Array<{ email: string; grantedBy: string; grantedAt: string }>;
+  /** Admin audit entries, newest first (BR-15.16); optional for hot-reloaded state. */
+  audit?: AdminAuditRow[];
   /** Generated counterbalanced designs (BR-15.9); optional so state from before survives hot reload. */
   designs?: Array<Record<string, unknown>>;
   /** Integrity of generated videos by video ID; other demo videos use DEMO_MEDIA. */
@@ -665,6 +679,7 @@ export function demoAdminParticipants() {
     id: item.id, email: item.email, consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
     status: item.completed ? 'completed' : item.attempt?.status ?? item.assignment?.status ?? 'invited',
     assignment: item.assignment, sourceMode: item.sourceMode, invitationSource: demoInvitationSource(item.email),
+    isTest: Boolean(item.isTest),
   }));
 }
 export function demoAdminParticipant(id: string) {
@@ -676,8 +691,8 @@ function demoInvitationSource(email: string) {
   return state.invitations.find((invitation) => invitation.email === email)?.source ?? 'admin';
 }
 
-export function demoAdminExport() {
-  const values = [...state.participants.values()];
+export function demoAdminExport(includeTest = false) {
+  const values = [...state.participants.values()].filter((item) => includeTest || !item.isTest);
   return clone({
     metadata: [{
       schemaVersion: 'student-study-export-v1',
@@ -685,9 +700,10 @@ export function demoAdminExport() {
       timeZone: 'UTC',
       identityMappingIncluded: false,
       invalidAttemptTelemetry: 'purged',
+      testParticipantsIncluded: includeTest,
       mode: 'demo',
     }],
-    participants: values.map((item) => ({ id: item.id, invitationSource: demoInvitationSource(item.email) })),
+    participants: values.map((item) => ({ id: item.id, invitationSource: demoInvitationSource(item.email), isTest: Boolean(item.isTest) })),
     assignments: values.flatMap((item) => item.assignment ? [item.assignment] : []),
     attempts: values.flatMap((item) => item.attempt ? [item.attempt] : []),
     forms: values.flatMap((item) => [
@@ -708,3 +724,157 @@ export function demoCleanup() {
   }
   return { processed: changed };
 }
+
+// Admin participant tools (BR-15.13–15.16), mirroring the SQL functions of migration 0008.
+
+const CURRENT_ASSIGNMENT = ['reserved', 'active', 'retry_required'];
+const LIVE_ATTEMPT = ['watching', 'post_study', 'completing'];
+
+function participantById(id: string) {
+  const item = [...state.participants.values()].find((value) => value.id === id);
+  if (!item) throw new StudyError(404, 'PARTICIPANT_NOT_FOUND', 'Participant not found.');
+  return item;
+}
+
+function demoRun(item: DemoParticipant): AdminRunSummary | null {
+  if (!item.assignment) return null;
+  const combination = combinationFor(item);
+  return {
+    assignmentId: item.assignment.id, status: item.assignment.status, combinationId: item.assignment.combinationId,
+    combinationTitle: combination?.title ?? '', selectorVersion: 'demo',
+    assignedAt: item.assignment.assignedAt, reservationExpiresAt: item.assignment.reservationExpiresAt,
+    completedAt: null, releaseReason: null, attemptCount: item.attempt ? item.attempt.attemptNumber : 0,
+    lastAttemptStatus: item.attempt?.status ?? null, invalidationReason: null,
+  };
+}
+
+function attemptLive(item: DemoParticipant) {
+  return Boolean(item.attempt && LIVE_ATTEMPT.includes(item.attempt.status)
+    && Date.parse(item.attempt.leaseExpiresAt) > Date.now());
+}
+
+export function demoAdminParticipantLive(id: string): AdminParticipantLive {
+  const item = participantById(id);
+  expire(item);
+  const completedRuns = item.completedRuns ?? (item.completed ? 1 : 0);
+  const run = demoRun(item);
+  const isCurrent = Boolean(item.assignment && CURRENT_ASSIGNMENT.includes(item.assignment.status));
+  const live = isCurrent && item.attempt && LIVE_ATTEMPT.includes(item.attempt.status) ? item.attempt : null;
+  const recentEvents: LiveEvent[] = live ? [...item.telemetry]
+    .sort((left, right) => right.sequence - left.sequence).slice(0, 20)
+    .map((event) => ({ sequence: event.sequence, eventType: event.eventType, receivedAt: event.clientWallTime, payload: clone(event.payload) }))
+    : [];
+  const position = latestPlayback(recentEvents);
+  const video = position ? combinationFor(item)?.videos.find((value) => value.id === position.videoId) : undefined;
+  return {
+    participant: { id: item.id, email: item.email, isTest: Boolean(item.isTest), createdAt: null },
+    consented: item.consented, completedRuns, preStudyCurrentRun: hasCurrentPreStudy(item),
+    step: progressStep({
+      consented: item.consented, preStudyCurrentRun: hasCurrentPreStudy(item), completedRuns,
+      assignmentStatus: item.assignment?.status ?? null, attemptStatus: item.attempt?.status ?? null,
+    }),
+    current: isCurrent && run ? {
+      assignment: { ...run, videoCount: combinationFor(item)?.videos.length ?? 0 },
+      attempt: live ? {
+        id: live.id, status: live.status, attemptNumber: live.attemptNumber, sourceMode: live.sourceMode,
+        currentVideoSequence: live.currentVideoSequence, startedAt: null, leaseExpiresAt: live.leaseExpiresAt,
+        leaseAlive: Date.parse(live.leaseExpiresAt) > Date.now(),
+      } : null,
+      playback: position ? { ...position, videoTitle: video?.title ?? null, videoSequence: video?.sequence ?? null } : null,
+      lastEventAt: recentEvents[0]?.receivedAt ?? null,
+      recentEvents,
+    } : null,
+    runs: run ? [run] : [],
+    serverTime: now().toISOString(),
+  };
+}
+
+export function demoAdminSessions(): AdminSessionRow[] {
+  const rows: AdminSessionRow[] = [];
+  for (const item of state.participants.values()) {
+    expire(item);
+    if (!item.assignment || !CURRENT_ASSIGNMENT.includes(item.assignment.status)) continue;
+    const live = attemptLive(item) ? item.attempt : null;
+    const preparing = !live && ['reserved', 'retry_required'].includes(item.assignment.status);
+    if (!live && !preparing) continue;
+    const combination = combinationFor(item);
+    const last = item.telemetry.reduce<string | null>((latest, event) => (
+      !latest || event.clientWallTime > latest ? event.clientWallTime : latest), null);
+    rows.push({
+      participantId: item.id, email: item.email, isTest: Boolean(item.isTest),
+      phase: live ? (live.status === 'watching' ? 'watching' : 'post_study') : 'preparing',
+      combinationTitle: combination?.title ?? '', videoCount: combination?.videos.length ?? 0,
+      currentVideoSequence: live ? live.currentVideoSequence : null, sourceMode: live?.sourceMode ?? null,
+      startedAt: null, reservationExpiresAt: item.assignment.reservationExpiresAt,
+      leaseExpiresAt: live?.leaseExpiresAt ?? null, lastEventAt: live ? last : null,
+    });
+  }
+  return rows;
+}
+
+/** Releases the current assignment and invalidates its live attempt (admin_reset_participant_run). */
+function demoReleaseRun(item: DemoParticipant) {
+  if (!item.assignment) return;
+  if (item.attempt && LIVE_ATTEMPT.includes(item.attempt.status)) {
+    item.attempt = { ...item.attempt, status: 'invalid', currentVideoSequence: 0 };
+    item.telemetry = [];
+  }
+  const combination = combinationFor(item);
+  if (combination) combination.heldCount = Math.max(0, combination.heldCount - 1);
+  item.assignment = { ...item.assignment, status: 'released', stateVersion: item.assignment.stateVersion + 1 };
+}
+
+export function demoAdminParticipantAction(id: string, input: ParticipantAction, durationSeconds: number) {
+  const item = participantById(id);
+  expire(item);
+  const current = Boolean(item.assignment && CURRENT_ASSIGNMENT.includes(item.assignment.status));
+  const refuse = (code: string) => { throw new StudyError(409, code, 'The participant action was refused.'); };
+  if (input.action === 'reset') {
+    if (!current) refuse('NO_CURRENT_RUN');
+    demoReleaseRun(item);
+  } else if (input.action === 'assign') {
+    if (attemptLive(item)) refuse('ATTEMPT_ACTIVE');
+    if (!hasCurrentPreStudy(item)) refuse('PRE_STUDY_REQUIRED');
+    const combination = state.combinations.find((value) => value.id === input.combinationId);
+    if (!combination || !combination.enabled) refuse('COMBINATION_UNAVAILABLE');
+    if (!combination!.videos.length) refuse('COMBINATION_NOT_READY');
+    const releasesSameSlot = current && item.assignment!.combinationId === combination!.id ? 1 : 0;
+    if (combination!.completedCount + combination!.heldCount - releasesSameSlot >= combination!.targetQuota) refuse('NO_CAPACITY');
+    if (current) demoReleaseRun(item);
+    if (item.completed) {
+      item.completed = false;
+      item.postStudy = null;
+      item.telemetry = [];
+      item.sourceMode = null;
+    }
+    const assignedAt = now();
+    item.assignment = {
+      id: crypto.randomUUID(), combinationId: combination!.id, combinationVersion: combination!.version,
+      status: 'reserved', assignedAt: assignedAt.toISOString(),
+      reservationExpiresAt: new Date(assignedAt.getTime() + durationSeconds * 1000).toISOString(), stateVersion: 1,
+    };
+    item.attempt = null;
+    item.retryExtensions = 0;
+    combination!.heldCount += 1;
+  } else if (input.action === 'extend') {
+    if (!item.assignment || !['reserved', 'retry_required'].includes(item.assignment.status)) refuse('NO_RESERVATION');
+    item.assignment = {
+      ...item.assignment!,
+      reservationExpiresAt: new Date(Date.parse(item.assignment!.reservationExpiresAt) + input.seconds * 1000).toISOString(),
+      stateVersion: item.assignment!.stateVersion + 1,
+    };
+  } else {
+    item.isTest = input.isTest;
+  }
+}
+
+export function demoRecordAudit(actorEmail: string, action: string, targetType: string, targetId: string, metadata: Record<string, unknown>) {
+  state.audit ??= [];
+  state.audit.unshift({
+    id: crypto.randomUUID(), action, actorEmail, targetType, targetId, metadata: clone(metadata),
+    createdAt: now().toISOString(),
+  });
+  state.audit.splice(300);
+}
+
+export function demoAdminAudit() { return clone(state.audit ?? []); }

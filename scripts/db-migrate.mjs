@@ -120,6 +120,15 @@ if (command === 'verify') {
     IF to_regclass('public.form_responses_pre_run_unique') IS NULL THEN
       RAISE EXCEPTION 'Missing form_responses_pre_run_unique (migration 0006)';
     END IF;
+    IF to_regprocedure('admin_reset_participant_run(uuid,text)') IS NULL
+      OR to_regprocedure('admin_assign_combination(uuid,uuid,integer,text,integer)') IS NULL
+      OR to_regprocedure('admin_extend_reservation(uuid,integer)') IS NULL THEN
+      RAISE EXCEPTION 'Missing admin participant functions (migration 0008)';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'participants' AND column_name = 'is_test') THEN
+      RAISE EXCEPTION 'Missing participants.is_test (migration 0008)';
+    END IF;
   END $$;`]);
   console.log('Database schema verified.');
   process.exit(0);

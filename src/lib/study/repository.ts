@@ -4,6 +4,16 @@ import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
 import { clerkUserIsAdmin, type AuthContext, type SessionContext } from '@/lib/auth';
 import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
+import {
+  latestPlayback,
+  progressStep,
+  type AdminAuditRow,
+  type AdminParticipantLive,
+  type AdminRunSummary,
+  type AdminSessionRow,
+  type LiveEvent,
+  type ParticipantAction,
+} from '@/lib/study/admin-participants';
 import { devModeFor, devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
@@ -49,7 +59,10 @@ async function recordAdminAudit(
   targetId: string,
   metadata: Record<string, unknown> = {},
 ) {
-  if (context.demo) return;
+  if (context.demo) {
+    demo.demoRecordAudit(context.email, action, targetType, targetId, metadata);
+    return;
+  }
   const sql = getDb();
   await sql`INSERT INTO admin_audit_log (actor_user_id, action, target_type, target_id, metadata)
     VALUES (${context.userId}, ${action}, ${targetType}, ${targetId}, ${JSON.stringify(metadata)}::jsonb);`;
@@ -984,7 +997,7 @@ export async function adminGenerateCounterbalancedDesign(
 export async function adminParticipants(context: AuthContext) {
   if (context.demo) return demo.demoAdminParticipants();
   const sql = getDb();
-  return sql`SELECT p.id, u.email, i.source AS invitation_source,
+  return sql`SELECT p.id, u.email, i.source AS invitation_source, p.is_test,
       EXISTS (SELECT 1 FROM consents c WHERE c.participant_id = p.id AND c.accepted) AS consented,
       EXISTS (SELECT 1 FROM form_responses f WHERE f.participant_id = p.id AND f.form_kind = 'pre_study' AND f.status = 'submitted') AS pre_study_submitted,
       a.id AS assignment_id, a.status, a.combination_id, a.reservation_expires_at,
@@ -1039,6 +1052,7 @@ export async function adminOverview(context: AuthContext) {
       status: currentStatus,
       sourceMode: text(row.source_mode ?? row.sourceMode) || null,
       invitationSource: text(row.invitation_source ?? row.invitationSource) || 'admin',
+      isTest: Boolean(row.is_test ?? row.isTest),
       updatedAt: iso(row.updated_at ?? row.updatedAt) || new Date().toISOString(),
     };
   });
@@ -1077,22 +1091,29 @@ export async function adminParticipant(context: AuthContext, id: string) {
   return { participant: rows[0], forms, assignments, attempts, telemetry };
 }
 
-export async function adminExport(context: AuthContext) {
-  if (context.demo) return demo.demoAdminExport();
+/** Study export; participants marked as test data are left out unless `includeTest` (BR-15.15). */
+export async function adminExport(context: AuthContext, includeTest = false) {
+  if (context.demo) return demo.demoAdminExport(includeTest);
   const sql = getDb();
   const rows = await sql`SELECT
       clock_timestamp() AS exported_at,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
-        FROM (SELECT p.id, p.created_at, i.source AS invitation_source
-          FROM participants p JOIN invitations i ON i.id = p.invitation_id) r) AS participants,
+        FROM (SELECT p.id, p.created_at, i.source AS invitation_source, p.is_test
+          FROM participants p JOIN invitations i ON i.id = p.invitation_id
+          WHERE ${includeTest} OR NOT p.is_test) r) AS participants,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.assigned_at), '[]'::jsonb)
-        FROM (SELECT * FROM assignments) r) AS assignments,
+        FROM (SELECT a.* FROM assignments a JOIN participants p ON p.id = a.participant_id
+          WHERE ${includeTest} OR NOT p.is_test) r) AS assignments,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.started_at), '[]'::jsonb)
-        FROM (SELECT * FROM attempts) r) AS attempts,
+        FROM (SELECT t.* FROM attempts t JOIN assignments a ON a.id = t.assignment_id
+          JOIN participants p ON p.id = a.participant_id WHERE ${includeTest} OR NOT p.is_test) r) AS attempts,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.created_at), '[]'::jsonb)
-        FROM (SELECT * FROM form_responses) r) AS forms,
+        FROM (SELECT f.* FROM form_responses f JOIN participants p ON p.id = f.participant_id
+          WHERE ${includeTest} OR NOT p.is_test) r) AS forms,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.attempt_id, r.sequence), '[]'::jsonb)
-        FROM (SELECT * FROM telemetry_events) r) AS telemetry,
+        FROM (SELECT e.* FROM telemetry_events e JOIN attempts t ON t.id = e.attempt_id
+          JOIN assignments a ON a.id = t.assignment_id JOIN participants p ON p.id = a.participant_id
+          WHERE ${includeTest} OR NOT p.is_test) r) AS telemetry,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.id), '[]'::jsonb)
         FROM (SELECT * FROM combinations) r) AS combinations,
       (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.combination_id, r.version), '[]'::jsonb)
@@ -1116,6 +1137,7 @@ export async function adminExport(context: AuthContext) {
       timeZone: 'UTC',
       identityMappingIncluded: false,
       invalidAttemptTelemetry: 'purged',
+      testParticipantsIncluded: includeTest,
     }],
     participants: Array.isArray(snapshot.participants) ? snapshot.participants : [],
     assignments: Array.isArray(snapshot.assignments) ? snapshot.assignments : [],
@@ -1147,4 +1169,178 @@ export async function cleanup(context: AuthContext) {
     WHERE id IN (SELECT id FROM assignments WHERE status IN ('reserved','retry_required')
       AND reservation_expires_at <= clock_timestamp() ORDER BY reservation_expires_at LIMIT 100) RETURNING id;`;
   return { invalidated, released: released.length };
+}
+
+function optionalIso(value: unknown) { return value == null ? null : iso(value); }
+
+function mapRun(row: Row): AdminRunSummary {
+  return {
+    assignmentId: text(row.id), status: text(row.status), combinationId: text(row.combination_id),
+    combinationTitle: text(row.combination_title), selectorVersion: text(row.selector_version),
+    assignedAt: optionalIso(row.assigned_at), reservationExpiresAt: optionalIso(row.reservation_expires_at),
+    completedAt: optionalIso(row.completed_at), releaseReason: row.release_reason ? text(row.release_reason) : null,
+    attemptCount: number(row.attempt_count), lastAttemptStatus: row.attempt_status ? text(row.attempt_status) : null,
+    invalidationReason: row.invalidation_reason ? text(row.invalidation_reason) : null,
+  };
+}
+
+/** Progress, run history and the live session of one participant (BR-15.13). */
+export async function adminParticipantLive(context: AuthContext, id: string): Promise<AdminParticipantLive> {
+  if (context.demo) return demo.demoAdminParticipantLive(id);
+  const sql = getDb();
+  const participants = await sql`SELECT p.id, p.is_test, p.created_at, u.normalized_email AS email
+    FROM participants p JOIN app_users u ON u.id = p.user_id WHERE p.id = ${id}::uuid;`;
+  if (!participants[0]) throw new StudyError(404, 'PARTICIPANT_NOT_FOUND', 'Participant not found.');
+  await reconcileParticipantState(id);
+  const facts = await sql`SELECT
+      EXISTS (SELECT 1 FROM consents c JOIN study_config sc ON sc.id = 'default'
+        WHERE c.participant_id = ${id}::uuid AND c.version = sc.consent_version AND c.accepted) AS consented,
+      (SELECT COUNT(*)::integer FROM assignments WHERE participant_id = ${id}::uuid AND status = 'completed') AS completed_runs;`;
+  const completedRuns = number(facts[0]?.completed_runs);
+  const pre = await sql`SELECT 1 FROM form_responses f JOIN study_config sc ON sc.id = 'default'
+    WHERE f.participant_id = ${id}::uuid AND f.form_kind = 'pre_study' AND f.form_version = sc.pre_study_version
+      AND f.status = 'submitted' AND f.run_index = ${completedRuns} LIMIT 1;`;
+  const runs = await sql`SELECT a.*, c.title AS combination_title,
+      (SELECT COUNT(*)::integer FROM combination_videos v
+        WHERE v.combination_id = a.combination_id AND v.combination_version = a.combination_version) AS video_count,
+      (SELECT COUNT(*)::integer FROM attempts x WHERE x.assignment_id = a.id) AS attempt_count,
+      t.id AS attempt_id, t.status AS attempt_status, t.attempt_number, t.source_mode, t.current_video_sequence,
+      t.started_at AS attempt_started_at, t.lease_expires_at, t.invalidation_reason,
+      COALESCE(t.lease_expires_at > clock_timestamp(), FALSE) AS lease_alive
+    FROM assignments a LEFT JOIN combinations c ON c.id = a.combination_id
+    LEFT JOIN LATERAL (SELECT * FROM attempts WHERE assignment_id = a.id ORDER BY attempt_number DESC LIMIT 1) t ON TRUE
+    WHERE a.participant_id = ${id}::uuid ORDER BY a.assigned_at DESC LIMIT 50;`;
+  const latest = runs[0];
+  const isCurrent = latest && ['reserved', 'active', 'retry_required'].includes(text(latest.status));
+  const liveAttempt = isCurrent && latest.attempt_id && ['watching', 'post_study', 'completing'].includes(text(latest.attempt_status));
+  let current: AdminParticipantLive['current'] = null;
+  if (isCurrent) {
+    const eventRows = liveAttempt ? await sql`SELECT sequence, event_type, received_at, payload FROM telemetry_events
+      WHERE attempt_id = ${text(latest.attempt_id)}::uuid ORDER BY sequence DESC LIMIT 20;` : [];
+    const recentEvents: LiveEvent[] = eventRows.map((row) => ({
+      sequence: number(row.sequence), eventType: text(row.event_type), receivedAt: iso(row.received_at),
+      payload: jsonObject(row.payload),
+    }));
+    const position = latestPlayback(recentEvents);
+    const video = position ? (await sql`SELECT title, sequence FROM combination_videos
+      WHERE combination_id = ${text(latest.combination_id)}::uuid AND combination_version = ${number(latest.combination_version)}
+        AND video_id::text = ${position.videoId} LIMIT 1;`)[0] : undefined;
+    current = {
+      assignment: { ...mapRun(latest), videoCount: number(latest.video_count) },
+      attempt: latest.attempt_id && liveAttempt ? {
+        id: text(latest.attempt_id), status: text(latest.attempt_status), attemptNumber: number(latest.attempt_number),
+        sourceMode: text(latest.source_mode), currentVideoSequence: number(latest.current_video_sequence),
+        startedAt: optionalIso(latest.attempt_started_at), leaseExpiresAt: optionalIso(latest.lease_expires_at),
+        leaseAlive: Boolean(latest.lease_alive),
+      } : null,
+      playback: position ? {
+        ...position, videoTitle: video ? text(video.title) : null, videoSequence: video ? number(video.sequence) : null,
+      } : null,
+      lastEventAt: recentEvents[0]?.receivedAt ?? null,
+      recentEvents,
+    };
+  }
+  return {
+    participant: {
+      id: text(participants[0].id), email: text(participants[0].email), isTest: Boolean(participants[0].is_test),
+      createdAt: optionalIso(participants[0].created_at),
+    },
+    consented: Boolean(facts[0]?.consented), completedRuns, preStudyCurrentRun: Boolean(pre[0]),
+    step: progressStep({
+      consented: Boolean(facts[0]?.consented), preStudyCurrentRun: Boolean(pre[0]), completedRuns,
+      assignmentStatus: latest ? text(latest.status) : null,
+      attemptStatus: latest?.attempt_status ? text(latest.attempt_status) : null,
+    }),
+    current,
+    runs: runs.map(mapRun),
+    serverTime: new Date().toISOString(),
+  };
+}
+
+/** Participants holding an unexpired reservation or in a live attempt (BR-15.14). */
+export async function adminSessions(context: AuthContext): Promise<AdminSessionRow[]> {
+  if (context.demo) return demo.demoAdminSessions();
+  const sql = getDb();
+  const rows = await sql`SELECT p.id AS participant_id, u.normalized_email AS email, p.is_test,
+      a.status AS assignment_status, a.reservation_expires_at, c.title AS combination_title,
+      (SELECT COUNT(*)::integer FROM combination_videos v
+        WHERE v.combination_id = a.combination_id AND v.combination_version = a.combination_version) AS video_count,
+      t.status AS attempt_status, t.current_video_sequence, t.source_mode, t.started_at, t.lease_expires_at,
+      (SELECT MAX(e.received_at) FROM telemetry_events e WHERE e.attempt_id = t.id) AS last_event_at
+    FROM assignments a JOIN participants p ON p.id = a.participant_id JOIN app_users u ON u.id = p.user_id
+    LEFT JOIN combinations c ON c.id = a.combination_id
+    LEFT JOIN LATERAL (SELECT * FROM attempts WHERE assignment_id = a.id
+      AND status IN ('watching','post_study','completing') AND lease_expires_at > clock_timestamp()
+      ORDER BY attempt_number DESC LIMIT 1) t ON TRUE
+    WHERE (t.id IS NOT NULL)
+      OR (a.status IN ('reserved','retry_required') AND a.reservation_expires_at > clock_timestamp())
+    ORDER BY COALESCE(t.started_at, a.assigned_at) DESC LIMIT 200;`;
+  return rows.map((row) => ({
+    participantId: text(row.participant_id), email: text(row.email), isTest: Boolean(row.is_test),
+    phase: row.attempt_status === 'watching' ? 'watching' : row.attempt_status ? 'post_study' : 'preparing',
+    combinationTitle: text(row.combination_title), videoCount: number(row.video_count),
+    currentVideoSequence: row.attempt_status ? number(row.current_video_sequence) : null,
+    sourceMode: row.source_mode ? text(row.source_mode) : null, startedAt: optionalIso(row.started_at),
+    reservationExpiresAt: optionalIso(row.reservation_expires_at), leaseExpiresAt: optionalIso(row.lease_expires_at),
+    lastEventAt: optionalIso(row.last_event_at),
+  }));
+}
+
+const ACTION_ERRORS = new Set([
+  'NO_CURRENT_RUN', 'ATTEMPT_ACTIVE', 'PRE_STUDY_REQUIRED', 'NO_CAPACITY', 'COMBINATION_UNAVAILABLE',
+  'COMBINATION_NOT_READY', 'NO_RESERVATION', 'INVALID_EXTENSION',
+]);
+
+function actionResult(result: Record<string, unknown>) {
+  const error = text(result.error);
+  if (error) throw new StudyError(ACTION_ERRORS.has(error) ? 409 : 500, error || 'ACTION_FAILED', 'The participant action was refused.');
+  return result;
+}
+
+/** Reset, assign, extend or mark-test on one participant; every action is audited (BR-15.13–15.16). */
+export async function adminParticipantAction(context: AuthContext, id: string, input: ParticipantAction) {
+  if (context.demo) {
+    demo.demoAdminParticipantAction(id, input, getStudyConfig().reservationDurationSeconds);
+    await recordAdminAudit(context, `participant.${input.action}`, 'participant', id, { ...input });
+    return adminParticipantLive(context, id);
+  }
+  const sql = getDb();
+  const exists = await sql`SELECT 1 FROM participants WHERE id = ${id}::uuid;`;
+  if (!exists[0]) throw new StudyError(404, 'PARTICIPANT_NOT_FOUND', 'Participant not found.');
+  let metadata: Record<string, unknown> = { ...input };
+  if (input.action === 'reset') {
+    const rows = await sql`SELECT admin_reset_participant_run(${id}::uuid, 'admin_reset') AS result;`;
+    metadata = { ...metadata, ...actionResult(jsonObject(rows[0]?.result)) };
+  } else if (input.action === 'assign') {
+    const combination = await sql`SELECT current_version FROM combinations WHERE id = ${input.combinationId}::uuid;`;
+    if (!combination[0]) throw new StudyError(409, 'COMBINATION_UNAVAILABLE', 'Combination not found.');
+    const rows = await sql`SELECT admin_assign_combination(${id}::uuid, ${input.combinationId}::uuid,
+      ${number(combination[0].current_version)}, ${context.userId},
+      ${getStudyConfig().reservationDurationSeconds}) AS result;`;
+    const result = actionResult(jsonObject(rows[0]?.result));
+    metadata = { ...metadata, assignmentId: text(jsonObject(result.assignment).id) };
+  } else if (input.action === 'extend') {
+    const rows = await sql`SELECT admin_extend_reservation(${id}::uuid, ${input.seconds}) AS result;`;
+    const result = actionResult(jsonObject(rows[0]?.result));
+    metadata = { ...metadata, reservationExpiresAt: jsonObject(result.assignment).reservation_expires_at };
+  } else {
+    await sql`UPDATE participants SET is_test = ${input.isTest} WHERE id = ${id}::uuid;`;
+  }
+  await recordAdminAudit(context, `participant.${input.action}`, 'participant', id, metadata);
+  return adminParticipantLive(context, id);
+}
+
+/** Most recent admin audit entries (BR-15.16). */
+export async function adminAuditLog(context: AuthContext): Promise<AdminAuditRow[]> {
+  if (context.demo) return demo.demoAdminAudit();
+  const sql = getDb();
+  const rows = await sql`SELECT l.id, l.action, l.target_type, l.target_id, l.metadata, l.created_at,
+      u.normalized_email AS actor_email
+    FROM admin_audit_log l LEFT JOIN app_users u ON u.id = l.actor_user_id
+    ORDER BY l.created_at DESC LIMIT 300;`;
+  return rows.map((row) => ({
+    id: text(row.id), action: text(row.action), actorEmail: row.actor_email ? text(row.actor_email) : null,
+    targetType: text(row.target_type), targetId: text(row.target_id), metadata: jsonObject(row.metadata),
+    createdAt: optionalIso(row.created_at),
+  }));
 }

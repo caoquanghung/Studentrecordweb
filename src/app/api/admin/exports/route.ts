@@ -8,8 +8,10 @@ export async function GET(request: Request) {
   await connection();
   try {
     const context = await requirePermission(request, 'study-data:export');
-    const data = await adminExport(context) as Record<string, unknown>;
-    const format = new URL(request.url).searchParams.get('format');
+    const params = new URL(request.url).searchParams;
+    // Participants marked as test data are excluded unless explicitly requested (BR-15.15).
+    const data = await adminExport(context, params.get('includeTest') === '1') as Record<string, unknown>;
+    const format = params.get('format');
     if (format === 'csv') {
       return new Response(studyExportCsv(data), {
         headers: {

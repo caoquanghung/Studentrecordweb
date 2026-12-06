@@ -89,6 +89,17 @@ const adminRolesSource = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText;
 
+const adminParticipantsSource = ts.transpileModule(
+  readFileSync(new URL('../../src/lib/study/admin-participants.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+function loadAdminParticipants() {
+  const exported = { exports: {} };
+  vm.runInNewContext(adminParticipantsSource, { module: exported, exports: exported.exports, Number, String });
+  return exported.exports;
+}
+
 function loadAdminRoles() {
   const exported = { exports: {} };
   vm.runInNewContext(adminRolesSource, { module: exported, exports: exported.exports });
@@ -129,6 +140,7 @@ function fixture() {
       }
       if (name === '@/lib/study/errors') return { StudyError };
       if (name === '@/lib/study/admin-roles') return loadAdminRoles();
+      if (name === '@/lib/study/admin-participants') return loadAdminParticipants();
       if (name === '@/lib/study/assignment-selector') return loadSelector();
       if (name === '@/lib/study/viewing-coverage') return loadCoverage();
       if (name === '@/lib/study/invitation-links') return loadLinks();
@@ -489,4 +501,77 @@ test('admins grant and remove the admin role by email, never their own or the bu
 
   admins = api.demoRevokeAdmin(actor, 'helper@example.com');
   assert.deepEqual(JSON.parse(JSON.stringify(admins.map((row) => row.email))), [actor]);
+});
+
+test('admin reset ends the current run, frees its slot and keeps consent and the pre-study', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  api.demoAssign(email);
+  api.demoReadiness(email, 'stream', {});
+  const attempt = api.demoStart(email, 'stream');
+  const id = api.demoStatus(email, 'student').participantId;
+  const combinationId = api.demoStatus(email, 'student').combination.id;
+  const held = () => api.demoAdminCombinations().find((item) => item.id === combinationId).heldCount;
+  const heldBefore = held();
+  let live = api.demoAdminParticipantLive(id);
+  assert.equal(live.step, 'watching');
+  assert.equal(live.current.attempt.id, attempt.id);
+
+  api.demoAdminParticipantAction(id, { action: 'reset' }, 1800);
+  live = api.demoAdminParticipantLive(id);
+  assert.equal(live.current, null);
+  assert.equal(live.step, 'pre_study', 'the pre-study of this run is kept');
+  assert.equal(held(), heldBefore - 1);
+  assert.throws(() => api.demoHeartbeat(email, attempt.id, attempt.controlVersion), expectCode('ATTEMPT_INVALID'));
+  assert.throws(() => api.demoAdminParticipantAction(id, { action: 'reset' }, 1800), expectCode('NO_CURRENT_RUN'));
+  assert.equal(api.demoAssign(email).status, 'reserved', 'the participant can take a new playlist without a new pre-study');
+});
+
+test('admin assignment respects live attempts, the current pre-study and quota', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  const id = api.demoStatus(email, 'student').participantId;
+  const [first, second] = api.demoAdminCombinations();
+  assert.throws(() => api.demoAdminParticipantAction(id, { action: 'assign', combinationId: first.id }, 1800), expectCode('PRE_STUDY_REQUIRED'));
+  api.demoSavePreStudy(email, { age: 21 });
+
+  api.demoAdminParticipantAction(id, { action: 'assign', combinationId: second.id }, 1800);
+  assert.equal(api.demoStatus(email, 'student').combination.id, second.id);
+  api.demoAdminParticipantAction(id, { action: 'assign', combinationId: first.id }, 1800);
+  assert.equal(api.demoStatus(email, 'student').combination.id, first.id, 'the previous reservation is released');
+
+  api.demoReadiness(email, 'stream', {});
+  api.demoStart(email, 'stream');
+  assert.throws(() => api.demoAdminParticipantAction(id, { action: 'assign', combinationId: second.id }, 1800), expectCode('ATTEMPT_ACTIVE'));
+  assert.throws(() => api.demoAdminParticipantAction(id, { action: 'extend', seconds: 600 }, 1800), expectCode('NO_RESERVATION'));
+});
+
+test('admin assignment refuses a full combination and extension moves the deadline', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  const id = api.demoStatus(email, 'student').participantId;
+  const full = api.demoAdminCombinations()[0];
+  api.demoAdminUpdateCombination(full.id, { targetQuota: full.completedCount + full.heldCount });
+  assert.throws(() => api.demoAdminParticipantAction(id, { action: 'assign', combinationId: full.id }, 1800), expectCode('NO_CAPACITY'));
+
+  api.demoAssign(email);
+  const before = Date.parse(api.demoStatus(email, 'student').assignment.reservationExpiresAt);
+  api.demoAdminParticipantAction(id, { action: 'extend', seconds: 600 }, 1800);
+  assert.equal(Date.parse(api.demoStatus(email, 'student').assignment.reservationExpiresAt) - before, 600_000);
+});
+
+test('participants marked as test data leave the export unless requested', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  const id = api.demoStatus(email, 'student').participantId;
+  api.demoAdminParticipantAction(id, { action: 'mark-test', isTest: true }, 1800);
+  assert.equal(api.demoAdminParticipantLive(id).participant.isTest, true);
+  assert.equal(api.demoAdminExport().participants.some((row) => row.id === id), false);
+  assert.equal(api.demoAdminExport(true).participants.find((row) => row.id === id).isTest, true);
 });

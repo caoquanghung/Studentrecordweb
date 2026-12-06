@@ -8,10 +8,10 @@ import { AdminShell } from './AdminShell';
 import { CounterbalancePanel } from './CounterbalancePanel';
 import styles from './AdminView.module.css';
 
-export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports' | 'admins';
+export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports' | 'admins' | 'sessions' | 'audit';
 
 interface InvitationRow { id: string; email: string; status: string; deliveryStatus: string; source: string; createdAt: string | null; acceptedAt: string | null }
-interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; updatedAt: string }
+interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; isTest?: boolean; updatedAt: string }
 interface CombinationRow { id: string; title: string; targetQuota: number; completedCount: number; heldCount: number; enabled: boolean; version: number; videoCount: number }
 interface AdminData { mode: 'demo' | 'configured'; metrics: Record<string, number>; invitations: InvitationRow[]; participants: ParticipantRow[]; combinations: CombinationRow[] }
 
@@ -36,8 +36,8 @@ export function AdminView({ section }: { section: AdminSection }) {
   const [combinationQuota, setCombinationQuota] = useState('10');
   const [busy, setBusy] = useState(false);
   useEffect(() => { void loadAdminData().then(setData).catch((cause) => setError((cause as Error).message)); }, []);
-  const title = { overview: 'Tổng quan study', invitations: 'Quản lý lời mời', combinations: 'Combination và quota', participants: 'Người tham gia', exports: 'Xuất dữ liệu nghiên cứu', admins: 'Quản trị viên' }[section];
-  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Người tham gia vào study bằng lời mời qua email hoặc bằng link tham gia; cả hai đều phải đăng nhập bằng email đã xác minh.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.', admins: 'Cấp hoặc gỡ quyền admin theo email. Email chưa từng đăng nhập sẽ thành admin ở lần đăng nhập đầu tiên.' }[section];
+  const title = { overview: 'Tổng quan study', invitations: 'Quản lý lời mời', combinations: 'Combination và quota', participants: 'Người tham gia', exports: 'Xuất dữ liệu nghiên cứu', admins: 'Quản trị viên', sessions: 'Phiên đang hoạt động', audit: 'Audit log' }[section];
+  const description = { overview: 'Theo dõi quota, tiến trình và tình trạng hiện tại của nghiên cứu.', invitations: 'Người tham gia vào study bằng lời mời qua email hoặc bằng link tham gia; cả hai đều phải đăng nhập bằng email đã xác minh.', combinations: 'Theo dõi nội dung, quota đã hoàn tất, suất đang giữ và khả năng tiếp nhận.', participants: 'Kiểm tra trạng thái phân bổ, phiên đang chạy và kết quả của từng participant.', exports: 'Tải dữ liệu đã được phép dưới dạng CSV hoặc JSON có phiên bản.', admins: 'Cấp hoặc gỡ quyền admin theo email. Email chưa từng đăng nhập sẽ thành admin ở lần đăng nhập đầu tiên.', sessions: 'Participant đang giữ suất, đang xem hoặc đang làm post-study. Tự cập nhật mỗi 5 giây.', audit: 'Lịch sử thao tác của admin: lời mời, combination, cấp/gỡ admin, reset, cấp suất, gia hạn, đánh dấu test.' }[section];
   const active = section === 'overview' ? '/admin' : `/admin/${section}`;
   async function invite() {
     if (!email.trim()) return;
@@ -82,9 +82,9 @@ export function AdminView({ section }: { section: AdminSection }) {
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
-  function exportData(format: 'csv' | 'json') {
+  function exportData(format: 'csv' | 'json', includeTest = false) {
     const anchor = document.createElement('a');
-    anchor.href = `/api/admin/exports?format=${format}`;
+    anchor.href = `/api/admin/exports?format=${format}${includeTest ? '&includeTest=1' : ''}`;
     anchor.download = `student-study-export.${format}`;
     anchor.click();
   }
@@ -96,7 +96,9 @@ export function AdminView({ section }: { section: AdminSection }) {
     {data && section === 'combinations' && <><CounterbalancePanel otherEnabled={data.combinations.filter((row) => row.enabled).length} onCreated={() => void loadAdminData().then(setData)} /><section className={styles.panel}><div className={styles.panelHeader}><div><h2>Tạo combination placeholder</h2><p>Placeholder mới luôn bị tạm ngưng cho đến khi pipeline cung cấp version có video hợp lệ; quota được bảo vệ bởi server.</p></div><div className={styles.toolbar}><input className={styles.input} value={combinationTitle} onChange={(event) => setCombinationTitle(event.target.value)} placeholder="Tên combination" /><input className={styles.select} type="number" min="0" value={combinationQuota} onChange={(event) => setCombinationQuota(event.target.value)} aria-label="Target quota" /><button className={styles.primary} type="button" disabled={busy || !combinationTitle.trim()} onClick={() => void createCombination()}>Tạo</button></div></div></section><CombinationTable rows={data.combinations} busy={busy} onPatch={(id, patch) => void patchCombination(id, patch)} /></>}
     {data && section === 'participants' && <ParticipantTable rows={data.participants} />}
     {data && section === 'admins' && <AdminsPanel />}
-    {data && section === 'exports' && <section className={styles.exportGrid}><article className={styles.exportCard}><Icon name="export" /><h2>CSV package</h2><p>Nhiều bảng dành cho phân tích: participant, assignment, questionnaire và telemetry hợp lệ. Dữ liệu nhận dạng được tách riêng.</p><button className={styles.primary} type="button" onClick={() => exportData('csv')}>Tải CSV package</button></article><article className={styles.exportCard}><Icon name="database" /><h2>JSON có cấu trúc</h2><p>Giữ quan hệ lồng nhau, phiên bản form/content/algorithm, timestamp và metadata của export.</p><button className={styles.primary} type="button" onClick={() => exportData('json')}>Tải JSON</button></article></section>}
+    {data && section === 'sessions' && <SessionsPanel />}
+    {data && section === 'audit' && <AuditPanel />}
+    {data && section === 'exports' && <section className={styles.exportGrid}><article className={styles.exportCard}><Icon name="export" /><h2>CSV package</h2><p>Nhiều bảng dành cho phân tích: participant, assignment, questionnaire và telemetry hợp lệ. Dữ liệu nhận dạng được tách riêng.</p><button className={styles.primary} type="button" onClick={() => exportData('csv')}>Tải CSV package</button></article><article className={styles.exportCard}><Icon name="database" /><h2>JSON có cấu trúc</h2><p>Giữ quan hệ lồng nhau, phiên bản form/content/algorithm, timestamp và metadata của export.</p><button className={styles.primary} type="button" onClick={() => exportData('json')}>Tải JSON</button></article><article className={styles.exportCard}><Icon name="warning" /><h2>Gồm cả dữ liệu test</h2><p>Mặc định export bỏ các participant được đánh dấu test. Dùng các nút này khi cần kiểm tra dữ liệu test.</p><button className={styles.button} type="button" onClick={() => exportData('csv', true)}>CSV kèm test</button> <button className={styles.button} type="button" onClick={() => exportData('json', true)}>JSON kèm test</button></article></section>}
   </AdminShell>;
 }
 
@@ -120,7 +122,7 @@ function ParticipantTable({ rows, compact = false }: { rows: ParticipantRow[]; c
     && (!normalizedQuery || row.id.toLowerCase().includes(normalizedQuery) || row.email.toLowerCase().includes(normalizedQuery))
   ));
   const visible = compact ? filtered.slice(0, 8) : filtered;
-  return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} bản ghi</p></div>{!compact && <div className={styles.toolbar}><input className={styles.input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm email hoặc pID" /><select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">Tất cả trạng thái</option><option value="reserved">Giữ suất</option><option value="retry_required">Cần làm lại</option><option value="watching">Đang xem</option><option value="post_study">Post-study</option><option value="completed">Hoàn tất</option></select></div>}</div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Tham gia qua</th><th>Nguồn phát</th><th>Cập nhật</th></>}</tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td><Link href={`/admin/participants/${row.id}`}><strong>{row.id}</strong></Link><br/><span className={styles.muted}>{row.email}</span></td><td>{row.combination}</td><td><Badge status={row.status} /></td>{!compact && <><td>{sourceLabel(row.invitationSource)}</td><td>{row.sourceMode ?? '—'}</td><td>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}</tr>)}</tbody></table></div></section>;
+  return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} bản ghi</p></div>{!compact && <div className={styles.toolbar}><input className={styles.input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm email hoặc pID" /><select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">Tất cả trạng thái</option><option value="reserved">Giữ suất</option><option value="retry_required">Cần làm lại</option><option value="watching">Đang xem</option><option value="post_study">Post-study</option><option value="completed">Hoàn tất</option></select></div>}</div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Tham gia qua</th><th>Nguồn phát</th><th>Cập nhật</th></>}</tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td><Link href={`/admin/participants/${row.id}`}><strong>{row.id}</strong></Link><br/><span className={styles.muted}>{row.email}</span>{row.isTest && <> <span className={`${styles.badge} ${styles.waiting}`}>Test</span></>}</td><td>{row.combination}</td><td><Badge status={row.status} /></td>{!compact && <><td>{sourceLabel(row.invitationSource)}</td><td>{row.sourceMode ?? '—'}</td><td>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}</tr>)}</tbody></table></div></section>;
 }
 
 function CombinationTable({ rows, compact = false, busy = false, onPatch }: { rows: CombinationRow[]; compact?: boolean; busy?: boolean; onPatch?: (id: string, patch: { targetQuota?: number; enabled?: boolean }) => void }) {
@@ -255,5 +257,87 @@ function AdminsPanel() {
         <td>{!row.isSelf && <button className={styles.button} type="button" disabled={busy} onClick={() => void revoke(row)} data-testid={`admin-revoke-${row.email}`}>Gỡ quyền</button>}</td>
       </tr>)}</tbody>
     </table></div>}
+  </section>;
+}
+
+interface SessionRow { participantId: string; email: string; isTest: boolean; phase: 'preparing' | 'watching' | 'post_study'; combinationTitle: string; videoCount: number; currentVideoSequence: number | null; sourceMode: string | null; reservationExpiresAt: string | null; leaseExpiresAt: string | null; lastEventAt: string | null }
+
+const PHASE_LABELS: Record<SessionRow['phase'], string> = { preparing: 'Đang chuẩn bị', watching: 'Đang xem', post_study: 'Post-study' };
+
+function ago(value: string | null) {
+  if (!value) return '—';
+  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 1000));
+  return seconds < 60 ? `${seconds}s trước` : `${Math.floor(seconds / 60)} phút trước`;
+}
+
+/** BR-15.14: participants preparing or in a live attempt, refreshed every 5 s. */
+function SessionsPanel() {
+  const [rows, setRows] = useState<SessionRow[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    const load = () => {
+      if (document.visibilityState !== 'visible') return;
+      fetch('/api/admin/sessions', { cache: 'no-store' })
+        .then(async (response) => {
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(body.error ?? 'Không thể tải phiên đang hoạt động.');
+          if (current) { setRows((body.data ?? body) as SessionRow[]); setError(''); }
+        })
+        .catch((cause) => { if (current) setError((cause as Error).message); });
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => { current = false; window.clearInterval(timer); };
+  }, []);
+  return <section className={styles.panel} data-testid="sessions-panel">
+    {error && <p className={styles.message}>{error}</p>}
+    {!rows ? <p className={styles.empty}>Đang tải…</p> : rows.length === 0 ? <p className={styles.empty}>Hiện không có ai đang làm study.</p>
+      : <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Giai đoạn</th><th>Combination</th><th>Video</th><th>Nguồn</th><th>Event gần nhất</th></tr></thead><tbody>
+        {rows.map((row) => <tr key={row.participantId}>
+          <td><Link href={`/admin/participants/${row.participantId}`}><strong>{row.email}</strong></Link>{row.isTest && <> <span className={`${styles.badge} ${styles.waiting}`}>Test</span></>}</td>
+          <td><span className={`${styles.badge} ${row.phase === 'preparing' ? styles.waiting : styles.active}`}>{PHASE_LABELS[row.phase]}</span></td>
+          <td>{row.combinationTitle}</td>
+          <td>{row.currentVideoSequence == null ? '—' : `${Math.min(row.currentVideoSequence + 1, row.videoCount)}/${row.videoCount}`}</td>
+          <td>{row.sourceMode === 'zip' ? 'Tải về' : row.sourceMode === 'stream' ? 'Streaming' : '—'}</td>
+          <td>{ago(row.lastEventAt)}</td>
+        </tr>)}
+      </tbody></table></div>}
+  </section>;
+}
+
+interface AuditRow { id: string; action: string; actorEmail: string | null; targetType: string; targetId: string; metadata: Record<string, unknown>; createdAt: string | null }
+
+const AUDIT_LABELS: Record<string, string> = {
+  'participant.reset': 'Reset lần chạy', 'participant.assign': 'Cấp combination', 'participant.extend': 'Gia hạn giữ suất',
+  'participant.mark-test': 'Đánh dấu test', 'admin.granted': 'Thêm admin', 'admin.revoked': 'Gỡ admin',
+  'invitation_link.created': 'Tạo link mời', 'invitation_link.revoked': 'Thu hồi link mời', 'study_data.exported': 'Xuất dữ liệu',
+};
+
+/** BR-15.16: recent admin actions. */
+function AuditPanel() {
+  const [rows, setRows] = useState<AuditRow[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    fetch('/api/admin/audit', { cache: 'no-store' })
+      .then(async (response) => {
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.error ?? 'Không thể tải audit log.');
+        setRows((body.data ?? body) as AuditRow[]);
+      })
+      .catch((cause) => setError((cause as Error).message));
+  }, []);
+  return <section className={styles.panel} data-testid="audit-panel">
+    {error && <p className={styles.message}>{error}</p>}
+    {!rows ? <p className={styles.empty}>Đang tải…</p> : rows.length === 0 ? <p className={styles.empty}>Chưa có thao tác nào.</p>
+      : <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Thời gian</th><th>Admin</th><th>Thao tác</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead><tbody>
+        {rows.map((row) => <tr key={row.id}>
+          <td>{row.createdAt ? new Date(row.createdAt).toLocaleString('vi-VN') : '—'}</td>
+          <td>{row.actorEmail ?? '—'}</td>
+          <td>{AUDIT_LABELS[row.action] ?? row.action}</td>
+          <td>{row.targetType === 'participant' ? <Link href={`/admin/participants/${row.targetId}`}>{row.targetId}</Link> : `${row.targetType}: ${row.targetId}`}</td>
+          <td><code>{JSON.stringify(row.metadata)}</code></td>
+        </tr>)}
+      </tbody></table></div>}
   </section>;
 }
