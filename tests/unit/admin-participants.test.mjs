@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { latestPlayback, parseParticipantAction, progressStep } from '../../src/lib/study/admin-participants.ts';
+import { latestPlayback, parseParticipantAction, participantDisplayName, progressStep } from '../../src/lib/study/admin-participants.ts';
 
 const base = { consented: false, preStudyCurrentRun: false, completedRuns: 0, assignmentStatus: null, attemptStatus: null };
 
@@ -44,4 +44,12 @@ test('admin actions are validated before they reach the database', () => {
   assert.deepEqual(parseParticipantAction({ action: 'mark-test', isTest: 'yes' }), { error: 'INVALID_REQUEST' });
   assert.deepEqual(parseParticipantAction({ action: 'delete-everything' }), { error: 'INVALID_ACTION' });
   assert.deepEqual(parseParticipantAction(null), { error: 'INVALID_REQUEST' });
+});
+
+test('admins see the consent name, else a name derived from the email', () => {
+  assert.equal(participantDisplayName('a@b.c', '  Nguyễn   Minh Anh '), 'Nguyễn Minh Anh');
+  assert.equal(participantDisplayName('nguyen.van_a+study@gmail.com', null), 'Nguyen Van A');
+  assert.equal(participantDisplayName('caoquanghung1505@gmail.com', ''), 'Caoquanghung1505');
+  assert.equal(participantDisplayName('cqhung2420@apcs.fitus.edu.vn'), 'Cqhung2420');
+  assert.equal(participantDisplayName('...@x.y', null), '...@x.y');
 });

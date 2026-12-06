@@ -3,6 +3,19 @@
  * Pure: no imports, shared by the repository, the demo store and unit tests.
  */
 
+/**
+ * Name shown to admins: the name the participant typed when giving consent, otherwise one derived
+ * from the email's local part (`nguyen.van_a+x@…` → `Nguyen Van A`).
+ */
+export function participantDisplayName(email: string, typedName?: string | null) {
+  const typed = typedName?.trim().replace(/\s+/g, ' ');
+  if (typed) return typed;
+  const local = email.split('@')[0]?.split('+')[0] ?? '';
+  const words = local.split(/[._-]+/).filter(Boolean);
+  if (!words.length) return email;
+  return words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+}
+
 export type ProgressStep =
   | 'invited'
   | 'consented'
@@ -115,7 +128,7 @@ export interface AdminRunSummary {
 
 /** `GET /api/admin/participants/:id/live`: progress and the current session (BR-15.13). */
 export interface AdminParticipantLive {
-  participant: { id: string; email: string; isTest: boolean; createdAt: string | null };
+  participant: { id: string; email: string; name: string; isTest: boolean; createdAt: string | null };
   consented: boolean;
   completedRuns: number;
   preStudyCurrentRun: boolean;
@@ -144,6 +157,7 @@ export interface AdminParticipantLive {
 export interface AdminSessionRow {
   participantId: string;
   email: string;
+  name: string;
   isTest: boolean;
   phase: 'preparing' | 'watching' | 'post_study';
   combinationTitle: string;

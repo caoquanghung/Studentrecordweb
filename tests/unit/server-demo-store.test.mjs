@@ -575,3 +575,13 @@ test('participants marked as test data leave the export unless requested', () =>
   assert.equal(api.demoAdminExport().participants.some((row) => row.id === id), false);
   assert.equal(api.demoAdminExport(true).participants.find((row) => row.id === id).isTest, true);
 });
+
+test('the consent name becomes the participant name admins see', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  const id = api.demoStatus(email, 'student').participantId;
+  assert.equal(api.demoAdminParticipantLive(id).participant.name, 'Student Demo');
+  api.demoSaveConsent(email, true, 'Nguyễn Minh Anh');
+  assert.equal(api.demoAdminParticipantLive(id).participant.name, 'Nguyễn Minh Anh');
+  assert.equal(api.demoAdminParticipants().find((row) => row.id === id).typedName, 'Nguyễn Minh Anh');
+});

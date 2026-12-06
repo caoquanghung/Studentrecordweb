@@ -42,3 +42,22 @@
 @media (max-width: 1180px) { .metrics { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) { .metrics { grid-template-columns: repeat(2, 1fr); } .grid, .exportGrid { grid-template-columns: 1fr; } .panelHeader { align-items: stretch; flex-direction: column; } }
 .designPreview { display: grid; gap: 10px; padding: 17px; font-size: 12px; line-height: 1.6; }
+
+/* Participant cells (list and active sessions). */
+.person { display: flex; align-items: center; gap: 11px; min-width: 220px; }
+.avatar { flex: none; width: 34px; height: 34px; display: grid; place-items: center; color: var(--blue-800); border-radius: 50%; background: var(--blue-50); font-size: 11px; font-weight: 850; }
+.personText { display: grid; gap: 2px; min-width: 0; }
+.personName { color: var(--ink); font-size: 13px; font-weight: 800; text-decoration: none; }
+.personName:hover { color: var(--blue-700); text-decoration: underline; }
+.personText .badge { justify-self: start; }
+.pid { color: #94a3b8; font: 10px/1.3 var(--font-geist-mono, monospace); }
+.nowrap { white-space: nowrap; }
+.actionsHead { text-align: right !important; }
+.actionsCell { text-align: right; }
+.iconButton { width: 34px; height: 34px; display: inline-grid; place-items: center; color: var(--body); border: 1px solid var(--line); border-radius: 9px; background: white; }
+.iconButton:hover { color: var(--blue-700); border-color: #bfdbfe; background: var(--blue-50); }
+.iconButton:focus-visible { outline: 2px solid var(--blue-600); outline-offset: 2px; }
+.searchBox { min-height: 40px; width: 280px; max-width: 100%; display: inline-flex; align-items: center; gap: 7px; padding: 0 11px; color: var(--muted); border: 1px solid #cbd5e1; border-radius: 9px; background: #f8fafc; }
+.searchBox input { flex: 1; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: 12px; }
+.searchBox:focus-within { border-color: var(--blue-600); }
+.badge:not(.active):not(.complete):not(.waiting)::before { background: #94a3b8; }

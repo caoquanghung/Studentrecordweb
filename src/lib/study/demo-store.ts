@@ -12,6 +12,7 @@ import { devPolicyFields, getStudyConfig } from '@/lib/study/config';
 import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
 import {
   latestPlayback,
+  participantDisplayName,
   progressStep,
   type AdminAuditRow,
   type AdminParticipantLive,
@@ -82,6 +83,8 @@ interface DemoParticipant {
   completedRuns?: number;
   /** Run index the stored `preStudy` was submitted for. */
   preStudyRun?: number;
+  /** Name typed when giving consent; admins see it as the participant's name. */
+  typedName?: string;
   /** Marked as test data by an admin; left out of exports by default (BR-15.15). */
   isTest?: boolean;
   /** Grace extensions used by the current assignment (BR-9.6). */
@@ -266,9 +269,10 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
   };
 }
 
-export function demoSaveConsent(email: string, accepted: boolean) {
+export function demoSaveConsent(email: string, accepted: boolean, typedName?: string) {
   const item = participant(email);
   item.consented = accepted;
+  if (accepted && typedName?.trim()) item.typedName = typedName.trim();
   return { accepted, version: 'consent-v1', acceptedAt: now().toISOString() };
 }
 
@@ -676,8 +680,8 @@ export async function demoGenerateDesign(input: { fileIds: string[]; expectedPar
 
 export function demoAdminParticipants() {
   return [...state.participants.values()].map((item) => ({
-    id: item.id, email: item.email, consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
-    status: item.completed ? 'completed' : item.attempt?.status ?? item.assignment?.status ?? 'invited',
+    id: item.id, email: item.email, typedName: item.typedName ?? null, consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
+    status: item.completed ? 'completed' : item.attempt?.status ?? item.assignment?.status ?? '',
     assignment: item.assignment, sourceMode: item.sourceMode, invitationSource: demoInvitationSource(item.email),
     isTest: Boolean(item.isTest),
   }));
@@ -767,7 +771,7 @@ export function demoAdminParticipantLive(id: string): AdminParticipantLive {
   const position = latestPlayback(recentEvents);
   const video = position ? combinationFor(item)?.videos.find((value) => value.id === position.videoId) : undefined;
   return {
-    participant: { id: item.id, email: item.email, isTest: Boolean(item.isTest), createdAt: null },
+    participant: { id: item.id, email: item.email, name: participantDisplayName(item.email, item.typedName), isTest: Boolean(item.isTest), createdAt: null },
     consented: item.consented, completedRuns, preStudyCurrentRun: hasCurrentPreStudy(item),
     step: progressStep({
       consented: item.consented, preStudyCurrentRun: hasCurrentPreStudy(item), completedRuns,
@@ -801,7 +805,8 @@ export function demoAdminSessions(): AdminSessionRow[] {
     const last = item.telemetry.reduce<string | null>((latest, event) => (
       !latest || event.clientWallTime > latest ? event.clientWallTime : latest), null);
     rows.push({
-      participantId: item.id, email: item.email, isTest: Boolean(item.isTest),
+      participantId: item.id, email: item.email, name: participantDisplayName(item.email, item.typedName),
+      isTest: Boolean(item.isTest),
       phase: live ? (live.status === 'watching' ? 'watching' : 'post_study') : 'preparing',
       combinationTitle: combination?.title ?? '', videoCount: combination?.videos.length ?? 0,
       currentVideoSequence: live ? live.currentVideoSequence : null, sourceMode: live?.sourceMode ?? null,

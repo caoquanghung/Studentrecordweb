@@ -11,7 +11,7 @@ import styles from './AdminView.module.css';
 export type AdminSection = 'overview' | 'invitations' | 'combinations' | 'participants' | 'exports' | 'admins' | 'sessions' | 'audit';
 
 interface InvitationRow { id: string; email: string; status: string; deliveryStatus: string; source: string; createdAt: string | null; acceptedAt: string | null }
-interface ParticipantRow { id: string; email: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; isTest?: boolean; updatedAt: string }
+interface ParticipantRow { id: string; email: string; name: string; combination: string; status: string; sourceMode: string | null; invitationSource: string; isTest?: boolean; updatedAt: string }
 interface CombinationRow { id: string; title: string; targetQuota: number; completedCount: number; heldCount: number; enabled: boolean; version: number; videoCount: number }
 interface AdminData { mode: 'demo' | 'configured'; metrics: Record<string, number>; invitations: InvitationRow[]; participants: ParticipantRow[]; combinations: CombinationRow[] }
 
@@ -23,8 +23,10 @@ async function loadAdminData() {
 }
 
 function Badge({ status }: { status: string }) {
-  const variant = ['watching', 'active'].includes(status) ? styles.active : ['completed', 'accepted'].includes(status) ? styles.complete : styles.waiting;
-  const labels: Record<string, string> = { watching: 'Đang xem', active: 'Đang hoạt động', completed: 'Hoàn tất', accepted: 'Đã tham gia', reserved: 'Đang giữ suất', retry_required: 'Cần làm lại', pending: 'Đang chờ', sent: 'Đã gửi', send_failed: 'Gửi lỗi', failed: 'Gửi lỗi', unconfigured: 'Chưa cấu hình', demo: 'Demo', link: 'Qua link', revoked: 'Đã thu hồi', expired: 'Hết hạn', exhausted: 'Hết lượt' };
+  const variant = ['watching', 'active', 'post_study', 'completing'].includes(status) ? styles.active
+    : ['completed', 'accepted'].includes(status) ? styles.complete
+    : ['released', 'invalid', 'invited'].includes(status) ? '' : styles.waiting;
+  const labels: Record<string, string> = { watching: 'Đang xem', active: 'Đang làm', post_study: 'Post-study', completing: 'Đang hoàn tất', invalid: 'Không hợp lệ', released: 'Đã trả suất', invited: 'Đã mời', consented: 'Đã đồng thuận', pre_study: 'Xong pre-study', completed: 'Hoàn tất', accepted: 'Đã tham gia', reserved: 'Đang giữ suất', retry_required: 'Cần làm lại', pending: 'Đang chờ', sent: 'Đã gửi', send_failed: 'Gửi lỗi', failed: 'Gửi lỗi', unconfigured: 'Chưa cấu hình', demo: 'Demo', link: 'Qua link', revoked: 'Đã thu hồi', expired: 'Hết hạn', exhausted: 'Hết lượt' };
   return <span className={`${styles.badge} ${variant}`}>{labels[status] ?? status}</span>;
 }
 
@@ -113,16 +115,79 @@ function InvitationTable({ rows }: { rows: InvitationRow[] }) {
   return <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Email</th><th>Tham gia qua</th><th>Trạng thái</th><th>Tạo lúc</th><th>Đã tham gia</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><strong>{row.email}</strong></td><td>{sourceLabel(row.source)}</td><td><Badge status={row.status === 'accepted' ? 'accepted' : row.status === 'send_failed' ? 'send_failed' : row.deliveryStatus} /></td><td>{row.createdAt ? new Date(row.createdAt).toLocaleString('vi-VN') : '—'}</td><td>{row.acceptedAt ? new Date(row.acceptedAt).toLocaleString('vi-VN') : '—'}</td></tr>)}</tbody></table></div>;
 }
 
+const STATUS_FILTERS: { value: string; label: string }[] = [
+  { value: 'all', label: 'Tất cả trạng thái' },
+  { value: 'invited', label: 'Đã mời' },
+  { value: 'consented', label: 'Đã đồng thuận' },
+  { value: 'pre_study', label: 'Xong pre-study' },
+  { value: 'reserved', label: 'Đang giữ suất' },
+  { value: 'watching', label: 'Đang xem' },
+  { value: 'post_study', label: 'Post-study' },
+  { value: 'retry_required', label: 'Cần làm lại' },
+  { value: 'released', label: 'Đã trả suất' },
+  { value: 'completed', label: 'Hoàn tất' },
+];
+
+function initials(name: string) {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words[words.length - 1][0] : (words[0] ?? '?').slice(0, 2);
+  return letters.toUpperCase();
+}
+
+function sourceModeLabel(mode: string | null) {
+  return mode === 'zip' ? 'Tải về' : mode === 'stream' ? 'Streaming' : '—';
+}
+
+/** Name, email and short pID of a participant; the full pID stays available on hover and in search. */
+function ParticipantCell({ id, name, email, isTest }: { id: string; name: string; email: string; isTest?: boolean }) {
+  return <div className={styles.person}>
+    <span className={styles.avatar} aria-hidden="true">{initials(name)}</span>
+    <div className={styles.personText}>
+      <Link href={`/admin/participants/${id}`} className={styles.personName}>{name}</Link>
+      {isTest && <span className={`${styles.badge} ${styles.waiting}`}>Test</span>}
+      <span className={styles.muted}>{email}</span>
+      <span className={styles.pid} title={id}>pID {id.slice(0, 8)}</span>
+    </div>
+  </div>;
+}
+
+/** Icon link to the participant detail page, where admins follow and manage the participant. */
+function EditLink({ id, name }: { id: string; name: string }) {
+  return <Link href={`/admin/participants/${id}`} className={styles.iconButton} aria-label={`Xem và quản lý ${name}`} title="Xem chi tiết và quản lý" data-testid={`edit-participant-${id}`}>
+    <Icon name="edit" size={16} />
+  </Link>;
+}
+
 function ParticipantTable({ rows, compact = false }: { rows: ParticipantRow[]; compact?: boolean }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = rows.filter((row) => (
     (status === 'all' || row.status === status)
-    && (!normalizedQuery || row.id.toLowerCase().includes(normalizedQuery) || row.email.toLowerCase().includes(normalizedQuery))
+    && (!normalizedQuery || [row.id, row.email, row.name].some((value) => value.toLowerCase().includes(normalizedQuery)))
   ));
   const visible = compact ? filtered.slice(0, 8) : filtered;
-  return <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} bản ghi</p></div>{!compact && <div className={styles.toolbar}><input className={styles.input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm email hoặc pID" /><select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">Tất cả trạng thái</option><option value="reserved">Giữ suất</option><option value="retry_required">Cần làm lại</option><option value="watching">Đang xem</option><option value="post_study">Post-study</option><option value="completed">Hoàn tất</option></select></div>}</div><div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Tham gia qua</th><th>Nguồn phát</th><th>Cập nhật</th></>}</tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td><Link href={`/admin/participants/${row.id}`}><strong>{row.id}</strong></Link><br/><span className={styles.muted}>{row.email}</span>{row.isTest && <> <span className={`${styles.badge} ${styles.waiting}`}>Test</span></>}</td><td>{row.combination}</td><td><Badge status={row.status} /></td>{!compact && <><td>{sourceLabel(row.invitationSource)}</td><td>{row.sourceMode ?? '—'}</td><td>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}</tr>)}</tbody></table></div></section>;
+  return <section className={styles.panel}>
+    <div className={styles.panelHeader}>
+      <div><h2>{compact ? 'Participant gần đây' : 'Danh sách participant'}</h2><p>{visible.length} / {rows.length} người</p></div>
+      {!compact && <div className={styles.toolbar}>
+        <label className={styles.searchBox}><Icon name="search" size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm tên, email hoặc pID" aria-label="Tìm participant" /></label>
+        <select className={styles.select} value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Lọc theo trạng thái">
+          {STATUS_FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </div>}
+    </div>
+    {visible.length === 0 ? <p className={styles.empty}>Không có participant phù hợp.</p> : <div className={styles.tableWrap}><table className={styles.table}>
+      <thead><tr><th>Participant</th><th>Combination</th><th>Trạng thái</th>{!compact && <><th>Tham gia qua</th><th>Nguồn phát</th><th>Cập nhật</th></>}<th className={styles.actionsHead}>Thao tác</th></tr></thead>
+      <tbody>{visible.map((row) => <tr key={row.id}>
+        <td><ParticipantCell id={row.id} name={row.name} email={row.email} isTest={row.isTest} /></td>
+        <td>{row.combination}</td>
+        <td><Badge status={row.status} /></td>
+        {!compact && <><td>{sourceLabel(row.invitationSource)}</td><td>{sourceModeLabel(row.sourceMode)}</td><td className={styles.nowrap}>{new Date(row.updatedAt).toLocaleString('vi-VN')}</td></>}
+        <td className={styles.actionsCell}><EditLink id={row.id} name={row.name} /></td>
+      </tr>)}</tbody>
+    </table></div>}
+  </section>;
 }
 
 function CombinationTable({ rows, compact = false, busy = false, onPatch }: { rows: CombinationRow[]; compact?: boolean; busy?: boolean; onPatch?: (id: string, patch: { targetQuota?: number; enabled?: boolean }) => void }) {
@@ -260,7 +325,7 @@ function AdminsPanel() {
   </section>;
 }
 
-interface SessionRow { participantId: string; email: string; isTest: boolean; phase: 'preparing' | 'watching' | 'post_study'; combinationTitle: string; videoCount: number; currentVideoSequence: number | null; sourceMode: string | null; reservationExpiresAt: string | null; leaseExpiresAt: string | null; lastEventAt: string | null }
+interface SessionRow { participantId: string; email: string; name: string; isTest: boolean; phase: 'preparing' | 'watching' | 'post_study'; combinationTitle: string; videoCount: number; currentVideoSequence: number | null; sourceMode: string | null; reservationExpiresAt: string | null; leaseExpiresAt: string | null; lastEventAt: string | null }
 
 const PHASE_LABELS: Record<SessionRow['phase'], string> = { preparing: 'Đang chuẩn bị', watching: 'Đang xem', post_study: 'Post-study' };
 
@@ -293,14 +358,15 @@ function SessionsPanel() {
   return <section className={styles.panel} data-testid="sessions-panel">
     {error && <p className={styles.message}>{error}</p>}
     {!rows ? <p className={styles.empty}>Đang tải…</p> : rows.length === 0 ? <p className={styles.empty}>Hiện không có ai đang làm study.</p>
-      : <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Giai đoạn</th><th>Combination</th><th>Video</th><th>Nguồn</th><th>Event gần nhất</th></tr></thead><tbody>
+      : <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Participant</th><th>Giai đoạn</th><th>Combination</th><th>Video</th><th>Nguồn</th><th>Event gần nhất</th><th className={styles.actionsHead}>Thao tác</th></tr></thead><tbody>
         {rows.map((row) => <tr key={row.participantId}>
-          <td><Link href={`/admin/participants/${row.participantId}`}><strong>{row.email}</strong></Link>{row.isTest && <> <span className={`${styles.badge} ${styles.waiting}`}>Test</span></>}</td>
+          <td><ParticipantCell id={row.participantId} name={row.name} email={row.email} isTest={row.isTest} /></td>
           <td><span className={`${styles.badge} ${row.phase === 'preparing' ? styles.waiting : styles.active}`}>{PHASE_LABELS[row.phase]}</span></td>
           <td>{row.combinationTitle}</td>
           <td>{row.currentVideoSequence == null ? '—' : `${Math.min(row.currentVideoSequence + 1, row.videoCount)}/${row.videoCount}`}</td>
           <td>{row.sourceMode === 'zip' ? 'Tải về' : row.sourceMode === 'stream' ? 'Streaming' : '—'}</td>
           <td>{ago(row.lastEventAt)}</td>
+          <td className={styles.actionsCell}><EditLink id={row.participantId} name={row.name} /></td>
         </tr>)}
       </tbody></table></div>}
   </section>;

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export type IconName = 'book' | 'shield' | 'check' | 'clock' | 'wifi' | 'archive' | 'play' | 'warning' | 'users' | 'list' | 'mail' | 'export' | 'dashboard' | 'logout' | 'chevron' | 'refresh' | 'database';
+export type IconName = 'book' | 'shield' | 'check' | 'clock' | 'wifi' | 'archive' | 'play' | 'warning' | 'users' | 'list' | 'mail' | 'export' | 'dashboard' | 'logout' | 'chevron' | 'refresh' | 'database' | 'edit' | 'search';
 
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -20,6 +20,8 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     logout: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M15 4h5v16h-5"/></>,
     chevron: <path d="m9 18 6-6-6-6"/>,
     refresh: <><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></>,
+    edit: <><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></>,
+    search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></>,
     database: <><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></>,
   };
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;

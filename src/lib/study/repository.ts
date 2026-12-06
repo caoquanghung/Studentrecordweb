@@ -6,6 +6,7 @@ import { clerkUserIsAdmin, type AuthContext, type SessionContext } from '@/lib/a
 import { adminRevokeRejection, type AdminListEntry } from '@/lib/study/admin-roles';
 import {
   latestPlayback,
+  participantDisplayName,
   progressStep,
   type AdminAuditRow,
   type AdminParticipantLive,
@@ -270,7 +271,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
 }
 
 export async function saveConsent(context: AuthContext, input: { accepted: boolean; typedName?: string; timing?: Record<string, unknown> }) {
-  if (context.demo) return demo.demoSaveConsent(context.email, input.accepted);
+  if (context.demo) return demo.demoSaveConsent(context.email, input.accepted, input.typedName);
   const pid = await participantId(context);
   const sql = getDb();
   const rows = await sql`INSERT INTO consents (participant_id, version, confirmation_method, typed_name, accepted, timing)
@@ -998,6 +999,8 @@ export async function adminParticipants(context: AuthContext) {
   if (context.demo) return demo.demoAdminParticipants();
   const sql = getDb();
   return sql`SELECT p.id, u.email, i.source AS invitation_source, p.is_test,
+      (SELECT c.typed_name FROM consents c WHERE c.participant_id = p.id AND c.accepted
+        ORDER BY c.accepted_at DESC NULLS LAST LIMIT 1) AS typed_name,
       EXISTS (SELECT 1 FROM consents c WHERE c.participant_id = p.id AND c.accepted) AS consented,
       EXISTS (SELECT 1 FROM form_responses f WHERE f.participant_id = p.id AND f.form_kind = 'pre_study' AND f.status = 'submitted') AS pre_study_submitted,
       a.id AS assignment_id, a.status, a.combination_id, a.reservation_expires_at,
@@ -1042,12 +1045,16 @@ export async function adminOverview(context: AuthContext) {
     const combinationId = text(row.combination_id ?? assignment.combinationId);
     const attemptStatus = text(row.attempt_status);
     const assignmentStatus = text(row.status);
+    // Before any assignment, show how far the participant got (consent, pre-study).
+    const beforeAssignment = row.pre_study_submitted || row.preStudySubmitted ? 'pre_study'
+      : row.consented ? 'consented' : 'invited';
     const currentStatus = ['watching', 'post_study', 'completing', 'completed'].includes(attemptStatus)
       ? attemptStatus
-      : assignmentStatus || attemptStatus || 'invited';
+      : assignmentStatus || attemptStatus || beforeAssignment;
     return {
       id: text(row.id),
       email: text(row.email),
+      name: participantDisplayName(text(row.email), text(row.typed_name ?? row.typedName)),
       combination: text(row.combination_title) || combinationTitles.get(combinationId) || '—',
       status: currentStatus,
       sourceMode: text(row.source_mode ?? row.sourceMode) || null,
@@ -1188,7 +1195,9 @@ function mapRun(row: Row): AdminRunSummary {
 export async function adminParticipantLive(context: AuthContext, id: string): Promise<AdminParticipantLive> {
   if (context.demo) return demo.demoAdminParticipantLive(id);
   const sql = getDb();
-  const participants = await sql`SELECT p.id, p.is_test, p.created_at, u.normalized_email AS email
+  const participants = await sql`SELECT p.id, p.is_test, p.created_at, u.normalized_email AS email,
+      (SELECT c.typed_name FROM consents c WHERE c.participant_id = p.id AND c.accepted
+        ORDER BY c.accepted_at DESC NULLS LAST LIMIT 1) AS typed_name
     FROM participants p JOIN app_users u ON u.id = p.user_id WHERE p.id = ${id}::uuid;`;
   if (!participants[0]) throw new StudyError(404, 'PARTICIPANT_NOT_FOUND', 'Participant not found.');
   await reconcileParticipantState(id);
@@ -1242,7 +1251,9 @@ export async function adminParticipantLive(context: AuthContext, id: string): Pr
   }
   return {
     participant: {
-      id: text(participants[0].id), email: text(participants[0].email), isTest: Boolean(participants[0].is_test),
+      id: text(participants[0].id), email: text(participants[0].email),
+      name: participantDisplayName(text(participants[0].email), text(participants[0].typed_name)),
+      isTest: Boolean(participants[0].is_test),
       createdAt: optionalIso(participants[0].created_at),
     },
     consented: Boolean(facts[0]?.consented), completedRuns, preStudyCurrentRun: Boolean(pre[0]),
@@ -1262,6 +1273,8 @@ export async function adminSessions(context: AuthContext): Promise<AdminSessionR
   if (context.demo) return demo.demoAdminSessions();
   const sql = getDb();
   const rows = await sql`SELECT p.id AS participant_id, u.normalized_email AS email, p.is_test,
+      (SELECT c.typed_name FROM consents c WHERE c.participant_id = p.id AND c.accepted
+        ORDER BY c.accepted_at DESC NULLS LAST LIMIT 1) AS typed_name,
       a.status AS assignment_status, a.reservation_expires_at, c.title AS combination_title,
       (SELECT COUNT(*)::integer FROM combination_videos v
         WHERE v.combination_id = a.combination_id AND v.combination_version = a.combination_version) AS video_count,
@@ -1276,7 +1289,8 @@ export async function adminSessions(context: AuthContext): Promise<AdminSessionR
       OR (a.status IN ('reserved','retry_required') AND a.reservation_expires_at > clock_timestamp())
     ORDER BY COALESCE(t.started_at, a.assigned_at) DESC LIMIT 200;`;
   return rows.map((row) => ({
-    participantId: text(row.participant_id), email: text(row.email), isTest: Boolean(row.is_test),
+    participantId: text(row.participant_id), email: text(row.email),
+    name: participantDisplayName(text(row.email), text(row.typed_name)), isTest: Boolean(row.is_test),
     phase: row.attempt_status === 'watching' ? 'watching' : row.attempt_status ? 'post_study' : 'preparing',
     combinationTitle: text(row.combination_title), videoCount: number(row.video_count),
     currentVideoSequence: row.attempt_status ? number(row.current_video_sequence) : null,

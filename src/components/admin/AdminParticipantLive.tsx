@@ -110,7 +110,7 @@ export function AdminParticipantLive({ participantId }: { participantId: string 
       <header className={styles.header}>
         <div>
           <h2>Tiến độ hiện tại</h2>
-          <p>{data.participant.email} · lần chạy thứ {data.completedRuns + (data.step === 'completed' ? 0 : 1)} · đã hoàn tất {data.completedRuns} lần {data.participant.isTest && <span className={styles.testBadge}>TEST</span>}</p>
+          <p><strong>{data.participant.name}</strong> · {data.participant.email} · lần chạy thứ {data.completedRuns + (data.step === 'completed' ? 0 : 1)} · đã hoàn tất {data.completedRuns} lần {data.participant.isTest && <span className={styles.testBadge}>TEST</span>}</p>
         </div>
         <span className={styles.refresh}><Icon name="refresh" size={13} /> tự cập nhật mỗi {POLL_MS / 1000}s</span>
       </header>
