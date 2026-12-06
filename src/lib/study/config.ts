@@ -32,6 +32,15 @@ export interface StudyConfig {
   adminDevMode: boolean;
 }
 
+/**
+ * Boolean environment flag. Values pasted into a dashboard often carry spaces, capitals or quotes,
+ * so `true`, ` TRUE `, `"true"` and `1` all count; anything else, including unset, is false.
+ */
+export function envFlag(name: string) {
+  const value = process.env[name]?.trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
 /** Host part of a PostgreSQL connection string, or null when it cannot be read. */
 export function databaseHost(connectionString: string) {
   const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^:/?#]+)/i.exec(connectionString.trim());
@@ -46,7 +55,7 @@ export function databaseHost(connectionString: string) {
  *   study database by accident therefore refuses to start instead of mixing in test data.
  */
 function devModeEnabled() {
-  if (process.env.STUDENTWEB_DEV_MODE !== 'true') return false;
+  if (!envFlag('STUDENTWEB_DEV_MODE')) return false;
   if (process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production') {
     throw new Error('STUDENTWEB_DEV_MODE must not be enabled in production.');
   }
@@ -154,7 +163,7 @@ export function getStudyConfig(): StudyConfig {
     assignmentMode,
     demoMode,
     devMode: devModeEnabled(),
-    adminDevMode: process.env.STUDENTWEB_ADMIN_DEV_MODE === 'true',
+    adminDevMode: envFlag('STUDENTWEB_ADMIN_DEV_MODE'),
   };
 }
 

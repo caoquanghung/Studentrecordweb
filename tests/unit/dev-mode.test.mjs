@@ -154,3 +154,15 @@ test('admin dev mode reaches admins only and is allowed in production', () => {
     /must not be enabled in production/,
   );
 });
+
+test('debug-mode flags tolerate dashboard formatting but nothing else', () => {
+  const production = { NODE_ENV: 'production', STUDY_ASSIGNMENT_MODE: 'configured', VERCEL_ENV: 'production' };
+  for (const value of ['true', ' true ', 'TRUE', '"true"', "'True'", '1', 'true\n']) {
+    assert.equal(loadConfig({ ...production, STUDENTWEB_ADMIN_DEV_MODE: value }).getStudyConfig().adminDevMode, true, JSON.stringify(value));
+  }
+  for (const value of ['', 'false', '0', 'yes', 'on', 'tru']) {
+    assert.equal(loadConfig({ ...production, STUDENTWEB_ADMIN_DEV_MODE: value }).getStudyConfig().adminDevMode, false, JSON.stringify(value));
+  }
+  // The everyone-mode flag is parsed the same way, so a formatted value is still refused in production.
+  assert.throws(() => loadConfig({ ...production, STUDENTWEB_DEV_MODE: ' TRUE ' }).getStudyConfig(), /must not be enabled in production/);
+});
