@@ -25,6 +25,11 @@ export interface StudyConfig {
   demoMode: boolean;
   /** Developer debug mode: autofill shortcuts and per-rule violation bypass (see devModeEnabled). */
   devMode: boolean;
+  /**
+   * STUDENTWEB_ADMIN_DEV_MODE=true: the same debug mode, but only for users whose server-verified
+   * role is admin. Allowed in production (owner decision 2026-12-06); participants never get it.
+   */
+  adminDevMode: boolean;
 }
 
 /** Host part of a PostgreSQL connection string, or null when it cannot be read. */
@@ -56,13 +61,18 @@ function devModeEnabled() {
   return true;
 }
 
+/** Whether a user with this role gets the debug mode: everyone in dev mode, admins in admin dev mode. */
+export function devModeFor(config: StudyConfig, role: 'student' | 'admin') {
+  return config.devMode || (config.adminDevMode && role === 'admin');
+}
+
 /** Extra policy fields the browser receives only in dev mode (debug panel hints). */
-export function devPolicyFields(config: StudyConfig): {
+export function devPolicyFields(config: StudyConfig, role: 'student' | 'admin'): {
   devMode?: true;
   minimumPlaybackRatio?: number;
   maxCoverageGapSeconds?: number;
 } {
-  if (!config.devMode) return {};
+  if (!devModeFor(config, role)) return {};
   return {
     devMode: true as const,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
@@ -144,6 +154,7 @@ export function getStudyConfig(): StudyConfig {
     assignmentMode,
     demoMode,
     devMode: devModeEnabled(),
+    adminDevMode: process.env.STUDENTWEB_ADMIN_DEV_MODE === 'true',
   };
 }
 

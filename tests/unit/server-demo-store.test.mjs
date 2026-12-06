@@ -100,7 +100,7 @@ function fixture() {
     Date,
     require(name) {
       if (name === '@/lib/study/config') {
-        return { getStudyConfig: () => ({
+        return { devPolicyFields: () => ({}), getStudyConfig: () => ({
           reservationDurationSeconds: 60,
           retryGraceSeconds: 600,
           retryGraceLimit: 3,
@@ -401,4 +401,64 @@ test('a generated counterbalanced design is assigned like any combination and pa
   assert.equal(descriptor.videos.length, 3);
   assert.ok(descriptor.videos.every((video) => video.integrity.algorithm === 'md5' && video.integrity.md5 === 'a2b96faeb02581770a4736f61bd3b6b7'));
   assert.equal(api.demoAdminExport().counterbalanceDesigns.length, 1);
+});
+
+/** Runs one full demo attempt on the participant's current assignment, whatever its playlist. */
+function completeCurrentRun(api, email) {
+  api.demoReadiness(email, 'stream', {});
+  const attempt = api.demoStart(email, 'stream');
+  const videos = api.demoStatus(email, 'student').combination.videos;
+  let sequence = 1;
+  const events = [];
+  for (const video of videos) {
+    const watchedEvents = watched(video.id, video.sequence, sequence);
+    events.push(...watchedEvents);
+    sequence += watchedEvents.length;
+  }
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, events);
+  api.demoSavePostStudy(email, { understanding: 6 }, true);
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, [event('post-study', sequence, 'post_study_submitted')]);
+  return api.demoComplete(email, attempt.id, attempt.controlVersion, sequence);
+}
+
+test('a completed participant starts another run only after answering a new pre-study', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  const first = api.demoAssign(email);
+  assert.equal(completeCurrentRun(api, email).completed, true);
+
+  let status = api.demoStatus(email, 'student');
+  assert.equal(status.completed, true);
+  assert.equal(status.completedRuns, 1);
+  assert.equal(status.preStudySubmitted, false, 'the first run pre-study does not count for the next run');
+  assert.throws(() => api.demoAssign(email), expectCode('PRE_STUDY_REQUIRED'));
+
+  api.demoSavePreStudy(email, { age: 22 });
+  assert.equal(api.demoStatus(email, 'student').preStudySubmitted, true);
+  const second = api.demoAssign(email);
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.status, 'reserved');
+  assert.equal(api.demoAssign(email).id, second.id, 'repeating the request reuses the current assignment');
+  status = api.demoStatus(email, 'student');
+  assert.equal(status.completed, false);
+  assert.equal(status.postStudySubmitted, false);
+
+  assert.equal(completeCurrentRun(api, email).completed, true);
+  assert.equal(api.demoStatus(email, 'student').completedRuns, 2);
+});
+
+test('an admin joins without an invitation while a student still needs one', () => {
+  const api = fixture();
+  const admin = api.demoStatus('owner.admin@example.com', 'admin');
+  assert.equal(admin.invited, true);
+  assert.ok(admin.participantId);
+  api.demoSaveConsent('owner.admin@example.com', true);
+  api.demoSavePreStudy('owner.admin@example.com', { age: 30 });
+  assert.equal(api.demoAssign('owner.admin@example.com').status, 'reserved');
+
+  const student = api.demoStatus('uninvited.student@example.com', 'student');
+  assert.equal(student.invited, false);
+  assert.throws(() => api.demoBootstrap('uninvited.student@example.com', 'student'), expectCode('INVITATION_REQUIRED'));
 });

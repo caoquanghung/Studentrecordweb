@@ -45,6 +45,10 @@ With no `DATABASE_URL` (or without Clerk), the app uses the in-memory demo store
 3. Put `DATABASE_URL`, `STUDENTWEB_DEV_MODE=true` and `STUDENTWEB_DEV_DATABASE_HOST=<branch host>` in a local env file that is not shared with production. A `DATABASE_URL` exported by your shell overrides `.env.local`.
 4. Invite the tester accounts on that branch (admin → invitations or invitation links).
 
+### Admin debug mode in production
+
+`STUDENTWEB_ADMIN_DEV_MODE=true` (owner decision 2026-12-06, BR-1.9) gives the same debug mode to users whose server-verified role is admin, in any environment including Vercel Production. Participants never receive it. It needs no database confirmation, because admins work on the study database by design. Attempts started with it are marked `policy_snapshot.devMode = true`. Admins reach the participant flow at `/?preview=participant` and need no invitation (BR-1.5). Remove the variable and redeploy to turn it off.
+
 ## 3. For automated agents
 
 - Preselect bypassed rules with the query parameter `devBypass` on `/study/run`: `all`, `none`, or a comma-separated list, for example `/study/run?source=stream&devBypass=window-blurred,page-hidden,fullscreen`. The choice is saved in `localStorage` and the panel checkboxes (`dev-bypass-<rule>`, `dev-bypass-all`, `dev-bypass-none`) can change it.

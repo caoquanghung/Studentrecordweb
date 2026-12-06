@@ -24,7 +24,8 @@ import styles from './StudyFlow.module.css';
 type PreStep = 'introduction' | 'consent' | 'pre-study' | 'assignment' | 'preparation';
 
 function initialStep(status: StudyStatus): PreStep {
-  if (status.assignment && status.assignment.status !== 'released') return 'preparation';
+  // A completed assignment ends that run; the next run starts again from the pre-study.
+  if (status.assignment && !['released', 'completed'].includes(status.assignment.status)) return 'preparation';
   if (status.preStudySubmitted) return 'assignment';
   if (status.consented) return 'pre-study';
   return 'introduction';
@@ -309,6 +310,8 @@ export function StudyFlow() {
   const [step, setStep] = useState<PreStep>('introduction');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** The participant chose to start another run from the completion screen (owner 2026-12-06). */
+  const [repeating, setRepeating] = useState(false);
   const refresh = useCallback(async () => {
     const next = await studyClient.status();
     setStatus(next);
@@ -333,7 +336,6 @@ export function StudyFlow() {
   if (error && !status) return <ParticipantShell currentStep="introduction"><StudyPanel eyebrow="Không thể tiếp tục" title="Có lỗi khi tải study" description={error}><div className={participantStyles.actions}><button className={participantStyles.secondary} onClick={() => window.location.reload()}>Thử lại</button></div></StudyPanel></ParticipantShell>;
   if (!status) return <ParticipantShell currentStep="introduction"><div className={participantStyles.loading}><div><div className={participantStyles.spinner} /><p>Đang kiểm tra lời mời và tiến trình…</p></div></div></ParticipantShell>;
   if (!status.invited) return <ParticipantShell currentStep="introduction" mode={mode}><StudyPanel eyebrow="Quyền truy cập" title="Tài khoản này chưa được mời" description="Bạn cần lời mời qua email hoặc link tham gia từ nhóm nghiên cứu. Nếu bạn có link tham gia, hãy mở lại đúng link đó; nếu được mời qua email, hãy đăng nhập bằng đúng email trong thư mời."><div className={participantStyles.actions}><Link className={participantStyles.secondary} href="/sign-in">Đổi tài khoản</Link></div></StudyPanel></ParticipantShell>;
-  if (status.completed) return <ParticipantShell currentStep="preparation" mode={mode}><StudyPanel eyebrow="Đã hoàn tất" title="Cảm ơn bạn đã tham gia" description="Câu trả lời và dữ liệu study bắt buộc đã được lưu thành công."><div className={`${participantStyles.notice} ${participantStyles.success}`}><Icon name="check" /><span>Bạn có thể đóng trang này.</span></div></StudyPanel></ParticipantShell>;
   async function perform(action: () => Promise<StudyStatus>, after?: (next: StudyStatus) => void) { setBusy(true); setError(''); try { const next = await action(); setStatus(next); after?.(next); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Không thể hoàn tất yêu cầu.'); } finally { setBusy(false); } }
   /** Dev mode: submit sample consent and pre-study answers through the normal APIs, then reserve. */
   async function devSkipToPreparation(current: StudyStatus) {
@@ -345,7 +347,7 @@ export function StudyFlow() {
         next = await studyClient.consent({ name: DEV_CONSENT_NAME, consentVersion: 'draft-v1', confirmations: [1,2,3,4], timing: devTiming() });
       }
       if (!next.preStudySubmitted) next = await studyClient.preStudy({ ...DEV_PRE_STUDY_ANSWERS }, devTiming());
-      if (!next.assignment || next.assignment.status === 'released') next = await studyClient.assignment();
+      if (!next.assignment || ['released', 'completed'].includes(next.assignment.status)) next = await studyClient.assignment();
       setStatus(next);
       setStep(initialStep(next));
     } catch (cause) {
@@ -353,6 +355,19 @@ export function StudyFlow() {
     } finally {
       setBusy(false);
     }
+  }
+  // After a completed run, show the thank-you screen until the participant starts another run.
+  // A new run's pre-study (submitted after the completion) means that run is already under way.
+  if (status.completed && !status.preStudySubmitted && !repeating) {
+    const runs = status.completedRuns;
+    return <ParticipantShell currentStep="preparation" mode={mode}><StudyPanel eyebrow="Đã hoàn tất" title="Cảm ơn bạn đã tham gia" description="Câu trả lời và dữ liệu study bắt buộc đã được lưu thành công.">
+      {error && <div className={`${participantStyles.notice} ${participantStyles.error}`}><Icon name="warning" /><span>{error}</span></div>}
+      <div className={`${participantStyles.notice} ${participantStyles.success}`}><Icon name="check" /><span>{runs > 1 ? `Bạn đã hoàn tất ${runs} lần. ` : ''}Bạn có thể đóng trang này, hoặc làm study thêm một lần với playlist mới.</span></div>
+      <div className={participantStyles.actions}>
+        {status.policy?.devMode && <button className={participantStyles.secondary} type="button" data-testid="dev-skip-to-preparation" disabled={busy} onClick={() => { setRepeating(true); void devSkipToPreparation(status); }}>Dev: làm lại và bỏ qua tới bước chuẩn bị</button>}
+        <button className={participantStyles.primary} type="button" data-testid="repeat-study" disabled={busy} onClick={() => { setRepeating(true); setError(''); setStep(status.consented ? 'pre-study' : 'introduction'); }}>Làm lại study</button>
+      </div>
+    </StudyPanel></ParticipantShell>;
   }
   return <ParticipantShell currentStep={step} mode={mode}>{error && <div className={`${participantStyles.notice} ${participantStyles.error}`}><Icon name="warning" /><span>{error}</span></div>}
     {status.policy?.devMode && step !== 'preparation' && <div className={participantStyles.notice} data-testid="dev-quick-start"><Icon name="warning" /><div><strong>Dev mode</strong>Điền mẫu consent và pre-study (đánh dấu devAutofill), rồi nhận playlist.<div className={participantStyles.actions}><button className={participantStyles.secondary} type="button" data-testid="dev-skip-to-preparation" disabled={busy} onClick={() => void devSkipToPreparation(status)}>Dev: bỏ qua tới bước chuẩn bị</button></div></div></div>}

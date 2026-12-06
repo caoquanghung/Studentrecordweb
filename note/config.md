@@ -128,6 +128,7 @@ Vercel settings and `.env.local` are separate configuration stores. Editing the 
 | `STUDY_ASSIGNMENT_MODE` | `configured`, Production and Preview | Keep; this does not implement the selector |
 | `STUDY_RESERVATION_DURATION_SECONDS` | `1800`, Production and Preview | Change only when the protocol changes |
 | `CRON_SECRET` | Sensitive random secret, Production and Preview; rotated 2026-12-01 | Keep in sync with the cron-job.org job header |
+| `STUDENTWEB_ADMIN_DEV_MODE` | Not set yet; set `true` on Production to give admins the debug mode (BR-1.9) | Remove and redeploy to turn it off |
 | `STUDENTWEB_DEV_MODE` / `STUDENTWEB_DEV_DATABASE_HOST` | Unset everywhere hosted | Local `next dev` only, against an isolated Neon branch ([dev-mode.md](../document/dev-mode.md)); production refuses it |
 
 Other policy variables currently use code defaults unless explicitly configured. Their values are listed in Section 6. `NEXT_PUBLIC_*` values are public; database credentials, Clerk secret keys and scheduler secrets must never use that prefix.

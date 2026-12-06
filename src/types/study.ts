@@ -119,7 +119,10 @@ export interface StudyStatus {
   attempt: StudyAttempt | null;
   combination: Combination | null;
   postStudySubmitted: boolean;
+  /** The latest assignment is completed. The participant may start another run (owner 2026-12-06). */
   completed: boolean;
+  /** Runs this participant has completed. */
+  completedRuns: number;
   serverTime: string;
   policy?: {
     heartbeatIntervalSeconds: number;

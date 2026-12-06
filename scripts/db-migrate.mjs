@@ -113,6 +113,13 @@ if (command === 'verify') {
     IF to_regclass('public.counterbalance_designs') IS NULL THEN
       RAISE EXCEPTION 'Missing counterbalance_designs';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'form_responses' AND column_name = 'run_index') THEN
+      RAISE EXCEPTION 'Missing form_responses.run_index (migration 0006)';
+    END IF;
+    IF to_regclass('public.form_responses_pre_run_unique') IS NULL THEN
+      RAISE EXCEPTION 'Missing form_responses_pre_run_unique (migration 0006)';
+    END IF;
   END $$;`]);
   console.log('Database schema verified.');
   process.exit(0);

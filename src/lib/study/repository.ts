@@ -3,7 +3,7 @@ import 'server-only';
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
 import type { AuthContext, SessionContext } from '@/lib/auth';
-import { devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
+import { devModeFor, devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
@@ -122,7 +122,7 @@ async function dbCombination(combinationId: string, version?: number): Promise<C
 }
 
 export async function bootstrap(context: AuthContext) {
-  if (context.demo) return demo.demoBootstrap(context.email);
+  if (context.demo) return demo.demoBootstrap(context.email, context.role);
   const sql = getDb();
   const rows = await sql`WITH user_row AS (
       INSERT INTO app_users (id, email, normalized_email, role)
@@ -133,9 +133,17 @@ export async function bootstrap(context: AuthContext) {
     ), accepted AS (
       UPDATE invitations SET status = 'accepted', accepted_by = ${context.userId}, accepted_at = COALESCE(accepted_at, NOW())
       WHERE normalized_email = ${context.email} AND status IN ('pending','accepted') RETURNING *
+    ), admin_invitation AS (
+      -- BR-1.5: an admin without any invitation joins through a self-issued one
+      -- (source 'admin', invited_by = accepted_by = the admin). A revoked invitation still blocks.
+      INSERT INTO invitations (email, normalized_email, status, invited_by, accepted_by, accepted_at, source)
+      SELECT ${context.email}, ${context.email}, 'accepted', ${context.userId}, ${context.userId}, NOW(), 'admin'
+      WHERE ${context.role === 'admin'}
+      ON CONFLICT (normalized_email) DO NOTHING
+      RETURNING *
     ), participant_row AS (
       INSERT INTO participants (user_id, invitation_id)
-      SELECT ${context.userId}, id FROM accepted
+      SELECT ${context.userId}, id FROM (SELECT id FROM accepted UNION ALL SELECT id FROM admin_invitation) i LIMIT 1
       ON CONFLICT (user_id) DO UPDATE SET invitation_id = EXCLUDED.invitation_id
       RETURNING *
     ) SELECT * FROM participant_row;`;
@@ -192,7 +200,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     readinessTimeoutSeconds: runtimeConfig.readinessTimeoutSeconds,
     streamBitrateMargin: runtimeConfig.streamBitrateMargin,
     minimumStreamMbps: runtimeConfig.minimumStreamMbps,
-    ...devPolicyFields(runtimeConfig),
+    ...devPolicyFields(runtimeConfig, context.role),
   };
   const participants = await sql`SELECT p.* FROM participants p WHERE p.user_id = ${context.userId} LIMIT 1;`;
   const participant = participants[0];
@@ -200,9 +208,11 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
   if (!participant) {
     return {
       mode: 'configured', participantId: null, email: context.email, role: context.role,
-      invited: invitations[0]?.status === 'pending' || invitations[0]?.status === 'accepted', consented: false,
-      preStudySubmitted: false, assignment: null, attempt: null, combination: null,
-      postStudySubmitted: false, completed: false, serverTime: new Date().toISOString(), policy,
+      // An admin with no invitation at all joins on the first participant action (BR-1.5).
+      invited: invitations[0]?.status === 'pending' || invitations[0]?.status === 'accepted'
+        || (context.role === 'admin' && !invitations[0]),
+      consented: false, preStudySubmitted: false, assignment: null, attempt: null, combination: null,
+      postStudySubmitted: false, completed: false, completedRuns: 0, serverTime: new Date().toISOString(), policy,
     };
   }
   const pid = text(participant.id);
@@ -211,8 +221,13 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
   const config = configRows[0];
   const consent = await sql`SELECT 1 FROM consents WHERE participant_id = ${pid}::uuid
     AND version = ${text(config.consent_version)} AND accepted LIMIT 1;`;
+  const runs = await sql`SELECT COUNT(*)::integer AS completed_runs FROM assignments
+    WHERE participant_id = ${pid}::uuid AND status = 'completed';`;
+  const completedRuns = number(runs[0]?.completed_runs);
+  // Each run has its own pre-study (BR-4.x, owner 2026-12-06): only the current run's form counts.
   const pre = await sql`SELECT 1 FROM form_responses WHERE participant_id = ${pid}::uuid
-    AND form_kind = 'pre_study' AND form_version = ${text(config.pre_study_version)} AND status = 'submitted' LIMIT 1;`;
+    AND form_kind = 'pre_study' AND form_version = ${text(config.pre_study_version)} AND status = 'submitted'
+    AND run_index = ${completedRuns} LIMIT 1;`;
   const assignments = await sql`SELECT * FROM assignments WHERE participant_id = ${pid}::uuid
     ORDER BY assigned_at DESC LIMIT 1;`;
   const assignment = assignments[0] ? mapAssignment(assignments[0]) : null;
@@ -235,7 +250,8 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
   return {
     mode: 'configured', participantId: pid, email: context.email, role: context.role, invited: true,
     consented: Boolean(consent[0]), preStudySubmitted: Boolean(pre[0]), assignment, attempt, combination,
-    postStudySubmitted: Boolean(post[0]), completed: assignment?.status === 'completed', serverTime: new Date().toISOString(), policy,
+    postStudySubmitted: Boolean(post[0]), completed: assignment?.status === 'completed', completedRuns,
+    serverTime: new Date().toISOString(), policy,
   };
 }
 
@@ -257,12 +273,15 @@ export async function savePreStudy(context: AuthContext, answers: Record<string,
   if (context.demo) return demo.demoSavePreStudy(context.email, answers);
   const pid = await participantId(context);
   const sql = getDb();
-  const rows = await sql`INSERT INTO form_responses (participant_id, form_kind, form_version, status, answers, timing, submitted_at)
+  // run_index = completed runs so far: a new run gets a new pre-study row, the current run updates its own.
+  const rows = await sql`INSERT INTO form_responses (participant_id, form_kind, form_version, status, answers, timing, submitted_at, run_index)
     SELECT ${pid}::uuid, 'pre_study', pre_study_version, 'submitted', ${JSON.stringify(answers)}::jsonb,
-      ${JSON.stringify(timing)}::jsonb, NOW() FROM study_config sc WHERE id = 'default'
+      ${JSON.stringify(timing)}::jsonb, NOW(),
+      (SELECT COUNT(*)::integer FROM assignments WHERE participant_id = ${pid}::uuid AND status = 'completed')
+      FROM study_config sc WHERE id = 'default'
       AND EXISTS (SELECT 1 FROM consents c WHERE c.participant_id = ${pid}::uuid
         AND c.version = sc.consent_version AND c.accepted)
-    ON CONFLICT (participant_id, form_kind, form_version) WHERE form_kind = 'pre_study'
+    ON CONFLICT (participant_id, form_kind, form_version, run_index) WHERE form_kind = 'pre_study'
     DO UPDATE SET answers = EXCLUDED.answers, timing = EXCLUDED.timing, status = 'submitted',
       submitted_at = NOW(), updated_at = NOW() RETURNING *;`;
   if (!rows[0]) throw new StudyError(409, 'CONSENT_REQUIRED', 'Consent is required before the pre-study form.');
@@ -304,9 +323,12 @@ export async function requestAssignment(context: AuthContext) {
   const config = getStudyConfig();
   const selector = selectorForMode(config.assignmentMode);
   const sql = getDb();
-  const preStudy = await sql`SELECT f.answers FROM form_responses f JOIN study_config sc ON sc.id = 'default'
+  // The pre-study of the current run (run_index = completed runs so far), not an earlier run's.
+  const preStudy = await sql`SELECT f.id, f.answers FROM form_responses f JOIN study_config sc ON sc.id = 'default'
     WHERE f.participant_id = ${pid}::uuid AND f.form_kind = 'pre_study'
-      AND f.form_version = sc.pre_study_version AND f.status = 'submitted' LIMIT 1;`;
+      AND f.form_version = sc.pre_study_version AND f.status = 'submitted'
+      AND f.run_index = (SELECT COUNT(*)::integer FROM assignments
+        WHERE participant_id = ${pid}::uuid AND status = 'completed') LIMIT 1;`;
   if (!preStudy[0]) {
     throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form before assignment.');
   }
@@ -321,7 +343,8 @@ export async function requestAssignment(context: AuthContext) {
       throw new StudyError(500, 'SELECTOR_INVALID_RESULT', 'The assignment selector returned an ineligible combination.');
     }
     const rows = await sql`SELECT reserve_study_assignment(${pid}::uuid, ${chosen.combinationId}::uuid,
-      ${chosen.version}, ${selector.algorithmVersion}, ${JSON.stringify(selection.metadata)}::jsonb,
+      ${chosen.version}, ${selector.algorithmVersion},
+      ${JSON.stringify({ ...selection.metadata, preStudyResponseId: text(preStudy[0].id) })}::jsonb,
       ${config.reservationDurationSeconds}) AS result;`;
     const result = jsonObject(rows[0]?.result);
     if (result.assignment) return mapAssignment(jsonObject(result.assignment));
@@ -422,7 +445,7 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     reservationDurationSeconds: config.reservationDurationSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
     // Marks attempts made in developer debug mode so they can be told apart later.
-    ...(config.devMode ? { devMode: true } : {}),
+    ...(devModeFor(config, context.role) ? { devMode: true } : {}),
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,
     ${sourceMode}, ${config.connectionTimeoutSeconds}, ${JSON.stringify(policySnapshot)}::jsonb) AS result;`;
@@ -538,10 +561,11 @@ export async function savePostStudy(context: AuthContext, attemptId: string, con
   const pid = await participantId(context);
   const sql = getDb();
   const rows = await sql`INSERT INTO form_responses (
-      participant_id, form_kind, form_version, assignment_id, attempt_id, status, answers, timing, submitted_at
+      participant_id, form_kind, form_version, assignment_id, attempt_id, status, answers, timing, submitted_at, run_index
     ) SELECT ${pid}::uuid, 'post_study', sc.post_study_version, a.id, t.id,
       ${submitted ? 'submitted' : 'draft'}, ${JSON.stringify(answers)}::jsonb,
-      ${JSON.stringify(timing)}::jsonb, ${submitted ? new Date().toISOString() : null}::timestamptz
+      ${JSON.stringify(timing)}::jsonb, ${submitted ? new Date().toISOString() : null}::timestamptz,
+      (SELECT COUNT(*)::integer FROM assignments x WHERE x.participant_id = ${pid}::uuid AND x.status = 'completed')
       FROM study_config sc JOIN attempts t ON t.id = ${attemptId}::uuid
       JOIN assignments a ON a.id = t.assignment_id
       WHERE sc.id = 'default' AND a.participant_id = ${pid}::uuid

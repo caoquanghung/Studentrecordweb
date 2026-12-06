@@ -64,6 +64,7 @@ test('uses one configurable reservation policy without coupling it to liveness',
       assignmentMode: 'development-stub',
       demoMode: true,
       devMode: false,
+      adminDevMode: false,
     },
   );
 });

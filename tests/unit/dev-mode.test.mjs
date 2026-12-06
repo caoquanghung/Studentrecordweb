@@ -42,7 +42,7 @@ const devUrl = `postgresql://user:secret@${devHost}/neondb?sslmode=require`;
 test('dev mode is off unless explicitly enabled', () => {
   const config = loadConfig({ NODE_ENV: 'development' }).getStudyConfig();
   assert.equal(config.devMode, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(loadConfig({ NODE_ENV: 'development' }).devPolicyFields(config))), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(loadConfig({ NODE_ENV: 'development' }).devPolicyFields(config, 'admin'))), {});
 });
 
 test('dev mode fails closed in production builds and Vercel Production', () => {
@@ -64,7 +64,7 @@ test('dev mode with a database requires the isolated branch host to be confirmed
   const configModule = loadConfig({ ...base, STUDENTWEB_DEV_DATABASE_HOST: devHost.toUpperCase() });
   const config = configModule.getStudyConfig();
   assert.equal(config.devMode, true);
-  const fields = configModule.devPolicyFields(config);
+  const fields = configModule.devPolicyFields(config, 'student');
   assert.equal(fields.devMode, true);
   assert.equal(fields.minimumPlaybackRatio, config.minimumPlaybackRatio);
 });
@@ -133,4 +133,24 @@ test('a skip passes coverage only within the configured gap', () => {
   assert.equal(devMode.seekPassesCoverage(10, 599, 5), false);
   assert.equal(devMode.seekPassesCoverage(10, 599, 100000), true);
   assert.equal(devMode.seekPassesCoverage(0, 6), false);
+});
+
+test('admin dev mode reaches admins only and is allowed in production', () => {
+  const production = { NODE_ENV: 'production', STUDY_ASSIGNMENT_MODE: 'configured', VERCEL_ENV: 'production' };
+  const on = loadConfig({ ...production, STUDENTWEB_ADMIN_DEV_MODE: 'true' });
+  const config = on.getStudyConfig();
+  assert.equal(config.devMode, false);
+  assert.equal(config.adminDevMode, true);
+  assert.equal(on.devModeFor(config, 'admin'), true);
+  assert.equal(on.devModeFor(config, 'student'), false);
+  assert.equal(on.devPolicyFields(config, 'admin').devMode, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(on.devPolicyFields(config, 'student'))), {});
+
+  const off = loadConfig(production);
+  assert.equal(off.devModeFor(off.getStudyConfig(), 'admin'), false);
+  // The everyone-mode flag still fails closed in production, even with the admin flag set.
+  assert.throws(
+    () => loadConfig({ ...production, STUDENTWEB_ADMIN_DEV_MODE: 'true', STUDENTWEB_DEV_MODE: 'true' }).getStudyConfig(),
+    /must not be enabled in production/,
+  );
 });

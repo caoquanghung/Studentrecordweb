@@ -25,16 +25,17 @@ Each rule gives its basis:
 | BR-1.2 | A user is an admin only through a signed Clerk session claim `appRole: "admin"` or the database row `app_users.role = 'admin'`. Client-supplied values never grant admin. There is no admin self-signup. | Spec §5.1 | Server: [auth.ts](../src/lib/auth.ts) |
 | BR-1.3 | Every account must have a **verified primary email** in Clerk. Otherwise requests fail with `VERIFIED_EMAIL_REQUIRED`. | C-01 | Server |
 | BR-1.4 | Every page except `/sign-in`, `/privacy`, `/robots.txt` and the cleanup endpoint requires a signed-in session. Invitation-link pages (`/join/<token>`) also require sign-in first. | Default | Server: [proxy.ts](../src/proxy.ts) |
-| BR-1.5 | An admin opening `/` is redirected to `/admin`. `/?preview=participant` shows the participant flow. An admin without an invitation has no participant record, so the admin cannot hold an assignment. | Default | Server/Client |
+| BR-1.5 | An admin opening `/` is redirected to `/admin`. `/?preview=participant` shows the participant flow. An admin with **no invitation at all** may participate: the first participant action creates a self-issued invitation (`source = 'admin'`, `invited_by = accepted_by` = the admin) and a participant record. A revoked invitation for the admin's email still blocks. | Owner 2026-12-06 | Server: `bootstrap`, `getStatus` (`invited`); D `demoBootstrap` |
 | BR-1.6 | Mutating requests must come from the same origin; other origins get `CROSS_ORIGIN_REQUEST`. | Default | Server: [http.ts](../src/lib/study/http.ts) |
 | BR-1.7 | Heartbeat and telemetry requests authenticate from the signed session only, with no Clerk API call and no database writes. Ownership is still enforced through `participants.user_id`. | Default | Server: `getSessionContext` |
 | BR-1.8 | The site must not be indexed: `robots.txt` disallows every crawler, every response carries `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet`, and pages carry a `noindex` robots meta tag. `/join/*` responses send `Referrer-Policy: no-referrer` so link tokens do not leak. | Owner 2026-12-02 (spec §5.1) | Server: [robots.ts](../src/app/robots.ts), [next.config.ts](../next.config.ts), [layout.tsx](../src/app/layout.tsx) |
+| BR-1.9 | **Admin debug mode** (owner 2026-12-06): with `STUDENTWEB_ADMIN_DEV_MODE=true`, users whose server-verified role is admin get the developer debug mode ([dev-mode.md](dev-mode.md)), also in production. Participants never receive it. Attempts started with it are marked `policy_snapshot.devMode = true`. Server checks are unchanged. | Owner 2026-12-06 | Server: `devModeFor`, `devPolicyFields` in [config.ts](../src/lib/study/config.ts) |
 
 ## 2. Invitations
 
 | ID | Rule | Basis | Where |
 | --- | --- | --- | --- |
-| BR-2.1 | A participant needs an invitation: either an admin invites their email, or they redeem a valid invitation link while signed in (BR-2.6). Emails are compared trimmed and lowercased. | C-01 (revised 2026-12-02) | Server |
+| BR-2.1 | A participant needs an invitation: either an admin invites their email, or they redeem a valid invitation link while signed in (BR-2.6). Emails are compared trimmed and lowercased. Admins are the exception (BR-1.5). | C-01 (revised 2026-12-02); owner 2026-12-06 | Server |
 | BR-2.2 | Signing in with an invited email (or redeeming a link) accepts the invitation and creates the participant record (pID). Neither an invitation nor a link reserves a combination. | Spec §4 | Server: `bootstrap` |
 | BR-2.3 | Only invitations in status `pending` or `accepted` admit a participant. An invitation in `send_failed` currently blocks participation even though the email is authorized (known defect). | — | Server |
 | BR-2.4 | Inviting an email that already has a successfully sent invitation does nothing; there is no resend. Re-inviting a `revoked` or `send_failed` email resets it to `pending` and retries delivery. | Default | Server |
@@ -60,9 +61,9 @@ Each rule gives its basis:
 | --- | --- | --- | --- |
 | BR-4.1 | Pre-study can be saved only after consent. It is stored against `study_config.pre_study_version`. | C-07 | Server |
 | BR-4.2 | Field rules:<br>• age: integer 6–120<br>• gender: optional, one of the listed options<br>• education: required option<br>• major: ≤ 120 characters<br>• familiarity: 1–5<br>• priorStudy: one option<br>• videoFrequency: one option<br>• languageComfort: 1–5<br>• supportNeeds: ≤ 500 characters | Spec App. B (draft; deviations listed in status §5.3) | Server: [validation.ts](../src/lib/study/validation.ts) |
-| BR-4.3 | Pre-study answers survive reservation expiry. A participant whose reservation lapses gets a new assignment without repeating pre-study. | C-07 | Server |
-| BR-4.4 | Resubmitting pre-study overwrites the earlier answers, even while an assignment is held. The spec's proposed lock is not implemented. | — | Server |
-| BR-4.5 | Assignment requires a submitted pre-study for the current version (`PRE_STUDY_REQUIRED`). | Spec §4 | Server |
+| BR-4.3 | Each run has its own pre-study (owner 2026-12-06): a form belongs to run index = the participant's completed runs when it was saved (`form_responses.run_index`, migration 0006). Within a run, pre-study answers survive reservation expiry: a participant whose reservation lapses gets a new assignment without repeating pre-study. | C-07; owner 2026-12-06 | Server: `savePreStudy`, `getStatus`, `requestAssignment`; D `hasCurrentPreStudy` |
+| BR-4.4 | Resubmitting pre-study within the same run overwrites that run's answers, even while an assignment is held. Earlier runs' answers are never changed. The spec's proposed lock is not implemented. | — | Server |
+| BR-4.5 | Assignment requires a submitted pre-study of the current version **for the current run** (`PRE_STUDY_REQUIRED`). The assignment records the pre-study it used in `selector_metadata.preStudyResponseId`. | Spec §4; owner 2026-12-06 | Server |
 
 ## 5. Assignment and reservation
 
@@ -164,7 +165,7 @@ Each rule gives its basis:
 | BR-13.1 | Completion requires all of these:<br>• the attempt is in `post_study` with a valid lease and a matching control version<br>• viewing coverage passes (BR-11.2)<br>• a `video_ended` for every video, in order<br>• client monotonic elapsed time **and** server wall-clock elapsed time are each ≥ total duration × `STUDY_MIN_PLAYBACK_RATIO` (0.9)<br>• a submitted post-study for this assignment and attempt<br>• a `post_study_submitted` event<br>• the acknowledged sequence equals the highest stored sequence (`SYNC_PENDING` otherwise) | Spec §10 | Server: `complete_study_attempt` + repository |
 | BR-13.2 | Completion is atomic and idempotent. The attempt and assignment become `completed` in one transaction, and the slot counts toward quota exactly once. A repeated request returns the existing result. | Spec §10 | Server: SQL |
 | BR-13.3 | Completion and invalidation are serialized by row locks, so only one of them wins. | Spec §10 | Server: SQL |
-| BR-13.4 | A completed participant cannot be assigned again through normal use. | C-04 | Server |
+| BR-13.4 | **Repeat runs** (owner 2026-12-06, revising C-04): after a completed run, the same participant (email) may start another run, any number of times. The completion screen offers **Làm lại study**; the next run starts at the pre-study (consent is kept), then receives a new assignment chosen by the normal selector (it may repeat a playlist). Every completed run counts toward its combination's quota. Earlier runs, forms and telemetry are kept. | Owner 2026-12-06 | SQL `reserve_study_assignment` (migration 0006 no longer returns a completed assignment); client `StudyFlow.tsx`; D `demoAssign` |
 | BR-13.5 | The client leaves strict mode only after the server confirms completion. If the confirmation is lost, it checks the server status and finishes. | A-20 | Client |
 
 ## 14. Background cleanup
@@ -216,6 +217,7 @@ Set by environment variable. Defaults are in [config.ts](../src/lib/study/config
 | `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` | 4 GiB | BR-6.4 |
 | `GOOGLE_DRIVE_API_KEY` | unset (required once any `gdrive` video is used) | BR-6.9 |
 | `GOOGLE_DRIVE_MEDIA_FOLDER_ID` | unset (required for the design generator) | BR-15.8 |
+| `STUDENTWEB_ADMIN_DEV_MODE` | unset | BR-1.9: debug mode for admins only; allowed in production |
 | `STUDENTWEB_DEV_MODE` / `STUDENTWEB_DEV_DATABASE_HOST` | unset (refused in production) | Developer debug mode, not a study rule: see [dev-mode.md](dev-mode.md). It can bypass the client triggers of BR-8.2/BR-8.3 and autofill forms; server rules are unchanged. |
 
 Thresholds other than the 30-minute reservation still need calibration with real study media.

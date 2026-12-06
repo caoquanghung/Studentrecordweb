@@ -96,6 +96,7 @@ export function demoStatus(): StudyStatus {
     combination: state.assignment && state.assignment.status !== 'released' ? DEMO_COMBINATION : null,
     postStudySubmitted: Boolean(state.postStudy),
     completed: state.completed,
+    completedRuns: state.completed ? 1 : 0,
     serverTime: new Date().toISOString(),
     policy: {
       heartbeatIntervalSeconds: 5,

@@ -65,7 +65,12 @@ interface DemoParticipant {
   attempt: StudyAttempt | null;
   telemetry: TelemetryEvent[];
   sourceMode: SourceMode | null;
+  /** The latest assignment is completed (a new run may follow). */
   completed: boolean;
+  /** Completed runs so far; a run's pre-study belongs to run index `completedRuns` (migration 0006). */
+  completedRuns?: number;
+  /** Run index the stored `preStudy` was submitted for. */
+  preStudyRun?: number;
   /** Grace extensions used by the current assignment (BR-9.6). */
   retryExtensions?: number;
 }
@@ -156,9 +161,11 @@ globalDemo.__studentWebDemo = state;
 function now() { return new Date(); }
 function clone<T>(value: T): T { return structuredClone(value); }
 
-export function demoBootstrap(email: string) {
+export function demoBootstrap(email: string, role: 'student' | 'admin' = 'student') {
   const invitation = state.invitations.find((item) => item.email === email && item.status !== 'revoked');
-  if (!invitation && email !== 'researcher.demo@example.com') {
+  const revoked = state.invitations.some((item) => item.email === email && item.status === 'revoked');
+  // BR-1.5: an admin without any invitation joins directly; a revoked invitation still blocks.
+  if (!invitation && !(role === 'admin' && !revoked) && email !== 'researcher.demo@example.com') {
     throw new StudyError(403, 'INVITATION_REQUIRED', 'This email has not been invited.');
   }
   let participant = state.participants.get(email);
@@ -174,9 +181,14 @@ export function demoBootstrap(email: string) {
   return clone(participant);
 }
 
-function participant(email: string) {
-  if (!state.participants.has(email)) demoBootstrap(email);
+function participant(email: string, role: 'student' | 'admin' = 'student') {
+  if (!state.participants.has(email)) demoBootstrap(email, role);
   return state.participants.get(email)!;
+}
+
+/** The stored pre-study belongs to the current run (each run answers its own, migration 0006). */
+function hasCurrentPreStudy(item: DemoParticipant) {
+  return Boolean(item.preStudy) && (item.preStudyRun ?? 0) === (item.completedRuns ?? (item.completed ? 1 : 0));
 }
 function combinationFor(item: DemoParticipant) {
   return state.combinations.find((combination) => combination.id === item.assignment?.combinationId) ?? null;
@@ -191,7 +203,7 @@ function expire(item: DemoParticipant) {
   }
 }
 
-function demoPolicy(): NonNullable<StudyStatus['policy']> {
+function demoPolicy(role: 'student' | 'admin' = 'student'): NonNullable<StudyStatus['policy']> {
   const config = getStudyConfig();
   return {
     heartbeatIntervalSeconds: config.heartbeatIntervalSeconds,
@@ -204,14 +216,14 @@ function demoPolicy(): NonNullable<StudyStatus['policy']> {
     readinessTimeoutSeconds: config.readinessTimeoutSeconds,
     streamBitrateMargin: config.streamBitrateMargin,
     minimumStreamMbps: config.minimumStreamMbps,
-    ...devPolicyFields(config),
+    ...devPolicyFields(config, role),
   };
 }
 
 export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatus {
   let item: DemoParticipant;
   try {
-    item = participant(email);
+    item = participant(email, role);
   } catch (cause) {
     // Same as the database path: an uninvited account gets `invited: false`, not an error,
     // so the UI can show the "not invited / open your join link" screen.
@@ -219,19 +231,21 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
     return {
       mode: 'demo', participantId: null, email, role, invited: false, consented: false,
       preStudySubmitted: false, assignment: null, attempt: null, combination: null,
-      postStudySubmitted: false, completed: false, serverTime: now().toISOString(), policy: demoPolicy(),
+      postStudySubmitted: false, completed: false, completedRuns: 0, serverTime: now().toISOString(),
+      policy: demoPolicy(role),
     };
   }
   expire(item);
   return {
     mode: 'demo', participantId: item.id, email, role, invited: true,
-    consented: item.consented, preStudySubmitted: Boolean(item.preStudy),
+    consented: item.consented, preStudySubmitted: hasCurrentPreStudy(item),
     assignment: item.assignment ? clone(item.assignment) : null,
     attempt: item.attempt ? clone(item.attempt) : null,
     combination: combinationFor(item) ? clone(combinationFor(item)!) : null,
     postStudySubmitted: Boolean(item.postStudy), completed: item.completed,
+    completedRuns: item.completedRuns ?? (item.completed ? 1 : 0),
     serverTime: now().toISOString(),
-    policy: demoPolicy(),
+    policy: demoPolicy(role),
   };
 }
 
@@ -245,14 +259,22 @@ export function demoSavePreStudy(email: string, answers: Record<string, unknown>
   const item = participant(email);
   if (!item.consented) throw new StudyError(409, 'CONSENT_REQUIRED', 'Consent is required before the pre-study form.');
   item.preStudy = clone(answers);
+  item.preStudyRun = item.completedRuns ?? (item.completed ? 1 : 0);
   return { submitted: true, version: 'pre-v1', answers: clone(answers) };
 }
 
 export function demoAssign(email: string) {
   const item = participant(email);
   expire(item);
-  if (!item.preStudy) throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form first.');
-  if (item.assignment && item.assignment.status !== 'released') return clone(item.assignment);
+  if (!hasCurrentPreStudy(item)) throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form first.');
+  if (item.assignment && !['released', 'completed'].includes(item.assignment.status)) return clone(item.assignment);
+  if (item.completed) {
+    // A new run after a completed one (owner 2026-12-06): start clean; the demo keeps no run history.
+    item.completed = false;
+    item.postStudy = null;
+    item.telemetry = [];
+    item.sourceMode = null;
+  }
   const selection = leastAssignedSelector.select({
     participantId: item.id,
     preStudyResponse: item.preStudy,
@@ -321,7 +343,7 @@ export function demoStart(email: string, sourceMode: SourceMode) {
   expire(item);
   if (!item.assignment || item.assignment.status === 'released') throw new StudyError(409, 'RESERVATION_EXPIRED', 'The reservation expired.');
   if (!item.consented) throw new StudyError(409, 'CONSENT_REQUIRED', 'Consent is required before starting.');
-  if (!item.preStudy) throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form before starting.');
+  if (!hasCurrentPreStudy(item)) throw new StudyError(409, 'PRE_STUDY_REQUIRED', 'Complete the pre-study form before starting.');
   if (!item.sourceMode || item.sourceMode !== sourceMode) throw new StudyError(409, 'READINESS_REQUIRED', 'Complete preparation first.');
   if (item.attempt && ['watching', 'post_study', 'completing'].includes(item.attempt.status)) return clone(item.attempt);
   const attemptNumber = (item.attempt?.attemptNumber ?? 0) + 1;
@@ -475,6 +497,7 @@ export function demoComplete(email: string, attemptId: string, controlVersion: n
   item.assignment.status = 'completed';
   item.assignment.stateVersion += 1;
   item.completed = true;
+  item.completedRuns = (item.completedRuns ?? 0) + 1;
   combination.completedCount += 1;
   combination.heldCount = Math.max(0, combination.heldCount - 1);
   return { completed: true, attempt: clone(attempt), assignment: clone(item.assignment) };
