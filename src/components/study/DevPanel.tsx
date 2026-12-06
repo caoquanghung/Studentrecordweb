@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { readTelemetryQueue } from '@/lib/study/telemetry-client';
-import { DEV_FIXED_RULES, DEV_RULES, DEV_SEEK_END_LEAD_SECONDS, seekPassesCoverage, type DevRule } from '@/lib/study/dev-mode';
+import { DEV_FIXED_RULES, DEV_PERSPECTIVES, DEV_RULES, DEV_SEEK_END_LEAD_SECONDS, type DevPerspective, type DevRule } from '@/lib/study/dev-mode';
 import styles from './DevPanel.module.css';
 
 export interface DevSnapshot {
@@ -62,6 +62,9 @@ function seconds(value: number | null) {
 
 export function DevPanel({
   phase,
+  perspective,
+  perspectiveLocked,
+  onPerspective,
   bypass,
   muted,
   onToggle,
@@ -74,6 +77,10 @@ export function DevPanel({
 }: {
   /** Runtime phase; the panel opens while watching and folds away on screens with controls. */
   phase: string;
+  /** Test perspective: chosen before Start, then fixed for the attempt by the server. */
+  perspective: DevPerspective | null;
+  perspectiveLocked: boolean;
+  onPerspective: (value: DevPerspective) => void;
   bypass: ReadonlySet<DevRule>;
   muted: boolean;
   onToggle: (rule: DevRule, enabled: boolean) => void;
@@ -85,6 +92,7 @@ export function DevPanel({
   /** Server STUDY_MAX_COVERAGE_GAP_SECONDS: the longest skip that still passes coverage. */
   coverageGapSeconds: number;
 }) {
+  const developer = perspective === 'developer';
   const [open, setOpen] = useState(phase === 'watching');
   const [openedFor, setOpenedFor] = useState(phase);
   if (openedFor !== phase) {
@@ -125,15 +133,30 @@ export function DevPanel({
 
   const watching = view.phase === 'watching';
   const leaseLeft = view.lastHeartbeatAgeMs == null ? null : (view.leaseMs - view.lastHeartbeatAgeMs) / 1000;
-  const canPause = watching && bypass.has('unexpected-pause');
-  const canRate = watching && bypass.has('rate-changed');
-  const canSeek = watching && bypass.has('seeking-detected');
+  const canPause = developer && watching && bypass.has('unexpected-pause');
+  const canRate = developer && watching && bypass.has('rate-changed');
+  const canSeek = developer && watching && bypass.has('seeking-detected');
 
   return <aside className={styles.panel} data-testid="dev-panel" aria-label="Dev mode panel">
     <header className={styles.header}>
       <strong>DEV MODE</strong>
       <button type="button" className={styles.link} data-testid="dev-panel-close" onClick={() => setOpen(false)}>Thu gọn</button>
     </header>
+    <div className={developer ? styles.perspectiveDeveloper : perspective ? styles.perspectiveParticipant : styles.perspectiveNone} data-testid="dev-perspective-badge">
+      {developer ? 'NHÀ PHÁT TRIỂN · quy tắc được nới, kết quả không phản ánh trải nghiệm thật'
+        : perspective ? 'PARTICIPANT · mọi quy tắc áp dụng như thật'
+          : 'CHƯA CHỌN GÓC NHÌN · chọn trước khi bắt đầu'}
+    </div>
+
+    <section className={styles.section}>
+      <h2>Góc nhìn kiểm thử</h2>
+      {DEV_PERSPECTIVES.map((option) => <label key={option.id} className={styles.choice}>
+        <input type="radio" name="dev-panel-perspective" checked={perspective === option.id} disabled={perspectiveLocked}
+          onChange={() => onPerspective(option.id)} data-testid={`dev-panel-perspective-${option.id}`} />
+        <span>{option.label}<small>{option.description}</small></span>
+      </label>)}
+      {perspectiveLocked && <p className={styles.hint}>Đã khoá cho lần chạy này. Muốn đổi, hãy bắt đầu lần chạy mới.</p>}
+    </section>
 
     <section className={styles.section}>
       <h2>Trạng thái</h2>
@@ -151,25 +174,21 @@ export function DevPanel({
 
     <section className={styles.section}>
       <h2>Điều khiển video</h2>
-      <div className={styles.row}>
-        <button type="button" data-testid="dev-toggle-pause" disabled={!canPause} onClick={actions.togglePause}>{view.paused ? 'Play' : 'Pause'}</button>
-        <button type="button" data-testid="dev-seek-forward" disabled={!canSeek} onClick={() => actions.seekBy(30)}>+30s</button>
-        <button type="button" data-testid="dev-seek-end" disabled={!canSeek} onClick={actions.seekToEnd}>Tua tới cuối video</button>
-      </div>
-      <div className={styles.row}>
-        {RATES.map((rate) => <button key={rate} type="button" data-testid={`dev-rate-${rate}`} disabled={!canRate} className={view.playbackRate === rate ? styles.active : undefined} onClick={() => actions.setRate(rate)}>{rate}×</button>)}
-      </div>
+      {developer ? <>
+        <div className={styles.row}>
+          <button type="button" data-testid="dev-toggle-pause" disabled={!canPause} onClick={actions.togglePause}>{view.paused ? 'Play' : 'Pause'}</button>
+          <button type="button" data-testid="dev-seek-forward" disabled={!canSeek} onClick={() => actions.seekBy(30)}>+30s</button>
+          <button type="button" data-testid="dev-seek-end" disabled={!canSeek} onClick={actions.seekToEnd}>Tua tới cuối video</button>
+        </div>
+        <div className={styles.row}>
+          {RATES.map((rate) => <button key={rate} type="button" data-testid={`dev-rate-${rate}`} disabled={!canRate} className={view.playbackRate === rate ? styles.active : undefined} onClick={() => actions.setRate(rate)}>{rate}×</button>)}
+        </div>
+        <p className={styles.hint} data-testid="dev-seek-hint">Pause/tốc độ/tua cần bật bỏ qua quy tắc tương ứng. “Tua tới cuối video” nhảy tới {DEV_SEEK_END_LEAD_SECONDS}s cuối để video tự kết thúc và chuyển bài. <span className={styles.ok}>Server bỏ qua coverage và thời gian xem cho lần chạy ở góc nhìn này.</span></p>
+      </> : <p className={styles.hint} data-testid="dev-seek-hint">Góc nhìn participant: không có pause, tua hay đổi tốc độ; server kiểm tra coverage ({coverageGapSeconds}s) và thời gian xem (tốc độ an toàn tối đa {safeRate.toFixed(1)}×) như thật.</p>}
       <label className={styles.toggle}><input type="checkbox" data-testid="dev-mute" checked={muted} onChange={(event) => actions.setMuted(event.target.checked)} /> Tắt tiếng video (trình duyệt tự động không có audio có thể đứng ở 0s khi phát có tiếng)</label>
-      <p className={styles.hint}>Pause/tốc độ/tua cần bật bỏ qua quy tắc tương ứng. Tốc độ tối đa server vẫn chấp nhận: <strong>{safeRate.toFixed(1)}×</strong> (theo STUDY_MIN_PLAYBACK_RATIO và coverage gap).</p>
-      <p className={styles.hint} data-testid="dev-seek-hint">“Tua tới cuối video” nhảy tới {DEV_SEEK_END_LEAD_SECONDS}s cuối để video tự kết thúc và chuyển bài.{' '}
-        {view.currentTime != null && view.duration != null
-          ? (seekPassesCoverage(view.currentTime, Math.max(0, view.duration - DEV_SEEK_END_LEAD_SECONDS), coverageGapSeconds)
-            ? <span className={styles.ok}>Lần tua này vẫn qua kiểm tra coverage.</span>
-            : <span className={styles.bad}>Bỏ qua hơn {coverageGapSeconds}s: server sẽ huỷ attempt khi hết playlist. Muốn hoàn tất, đặt STUDY_MAX_COVERAGE_GAP_SECONDS lớn và STUDY_MIN_PLAYBACK_RATIO nhỏ trên branch dev.</span>)
-          : <>Coverage gap hiện tại: {coverageGapSeconds}s.</>}
-      </p>
     </section>
 
+    {developer && <>
     <section className={styles.section}>
       <div className={styles.sectionHeader}>
         <h2>Bỏ qua quy tắc</h2>
@@ -188,6 +207,7 @@ export function DevPanel({
       </ul>
       <p className={styles.hint}>Luôn huỷ: {DEV_FIXED_RULES.join('; ')}.</p>
     </section>
+    </>}
 
     <section className={styles.section}>
       <h2>Mô phỏng vi phạm (huỷ thật)</h2>

@@ -124,6 +124,8 @@ export interface AdminRunSummary {
   attemptCount: number;
   lastAttemptStatus: string | null;
   invalidationReason: string | null;
+  /** Dev-mode test perspective of the latest attempt: `participant`, `developer`, `dev` (older dev attempt) or null. */
+  devPerspective: string | null;
 }
 
 /** `GET /api/admin/participants/:id/live`: progress and the current session (BR-15.13). */

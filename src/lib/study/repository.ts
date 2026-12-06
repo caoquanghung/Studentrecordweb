@@ -15,10 +15,11 @@ import {
   type LiveEvent,
   type ParticipantAction,
 } from '@/lib/study/admin-participants';
-import { devModeFor, devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
+import { DEVELOPER_MIN_PLAYBACK_RATIO, devModeFor, devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
+import { resolvePerspective } from '@/lib/study/dev-mode';
 import { generateInvitationToken, hashInvitationToken, invitationLinkStatus } from '@/lib/study/invitation-links';
 import { isMediaProvider, resolveMediaUrl } from '@/lib/study/media-source';
 import { buildPackageDescriptor } from '@/lib/study/package-descriptor';
@@ -204,7 +205,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
   if (context.demo) return demo.demoStatus(context.email, context.role);
   const sql = getDb();
   const runtimeConfig = getStudyConfig();
-  const policy = {
+  const policy: NonNullable<StudyStatus['policy']> = {
     heartbeatIntervalSeconds: runtimeConfig.heartbeatIntervalSeconds,
     connectionTimeoutSeconds: runtimeConfig.connectionTimeoutSeconds,
     telemetryFlushSeconds: runtimeConfig.telemetryFlushSeconds,
@@ -256,6 +257,9 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     if (number(snapshot.maxBufferingSeconds) > 0) policy.maxBufferingSeconds = number(snapshot.maxBufferingSeconds);
     if (number(snapshot.maxStartupSeconds) > 0) policy.maxStartupSeconds = number(snapshot.maxStartupSeconds);
     if (number(snapshot.connectionTimeoutSeconds) > 0) policy.connectionTimeoutSeconds = number(snapshot.connectionTimeoutSeconds);
+    if (snapshot.devPerspective === 'participant' || snapshot.devPerspective === 'developer') {
+      policy.devPerspective = snapshot.devPerspective;
+    }
   }
   const combination = assignment ? await dbCombination(assignment.combinationId, assignment.combinationVersion) : null;
   if (combination && assignment && !['completed', 'released'].includes(assignment.status)) requireMediaUrls(combination);
@@ -440,13 +444,20 @@ export async function saveReadiness(context: AuthContext, sourceMode: SourceMode
   return rows[0];
 }
 
-export async function startAttempt(context: AuthContext, sourceMode: SourceMode) {
-  if (context.demo) return demo.demoStart(context.email, sourceMode);
+export async function startAttempt(
+  context: AuthContext,
+  sourceMode: SourceMode,
+  requestedPerspective: 'participant' | 'developer' | null = null,
+) {
+  const config = getStudyConfig();
+  // Only dev-mode users choose a perspective; anyone else always runs under the real rules.
+  const devAttempt = devModeFor(config, context.role);
+  const perspective = resolvePerspective(devAttempt, requestedPerspective);
+  if (context.demo) return demo.demoStart(context.email, sourceMode, perspective);
   const pid = await participantId(context);
   const status = await getStatus(context);
   if (!status.assignment) throw new StudyError(409, 'ASSIGNMENT_REQUIRED', 'An active assignment is required.');
   const sql = getDb();
-  const config = getStudyConfig();
   const policySnapshot = {
     connectionTimeoutSeconds: config.connectionTimeoutSeconds,
     telemetryFlushSeconds: config.telemetryFlushSeconds,
@@ -460,12 +471,21 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     reservationDurationSeconds: config.reservationDurationSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
     // Marks attempts made in developer debug mode so they can be told apart later.
-    ...(devModeFor(config, context.role) ? { devMode: true } : {}),
+    ...(devAttempt ? { devMode: true, devPerspective: perspective } : {}),
+    // Developer perspective: complete_study_attempt reads this ratio, and coverage is skipped.
+    ...(perspective === 'developer' ? { minimumPlaybackRatio: DEVELOPER_MIN_PLAYBACK_RATIO } : {}),
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,
     ${sourceMode}, ${config.connectionTimeoutSeconds}, ${JSON.stringify(policySnapshot)}::jsonb) AS result;`;
   const result = jsonObject(rows[0]?.result);
   if (result.error) throw new StudyError(409, text(result.error), 'The study attempt could not be started.');
+  if (perspective === 'developer') {
+    // Developer runs are test data by definition: exports leave them out (plan Q2).
+    const marked = await sql`UPDATE participants SET is_test = TRUE WHERE id = ${pid}::uuid AND NOT is_test RETURNING id;`;
+    if (marked[0] && context.role === 'admin') {
+      await recordAdminAudit(context, 'participant.mark-test', 'participant', pid, { isTest: true, automatic: 'developer-perspective' });
+    }
+  }
   return mapAttempt(jsonObject(result.attempt));
 }
 
@@ -612,7 +632,10 @@ async function assertViewingCoverage(pid: string, attemptId: string) {
       FROM telemetry_events WHERE attempt_id = ${attemptId}::uuid AND event_type = 'playback_checkpoint'
         AND jsonb_typeof(payload->'mediaTime') = 'number' ORDER BY sequence;`,
   ]);
-  const snapshotGap = number(jsonObject(attempts[0].policy_snapshot).maxCoverageGapSeconds);
+  const snapshot = jsonObject(attempts[0].policy_snapshot);
+  // Developer-perspective attempts skip coverage (BR-11.2 exception); the snapshot fixes it at Start.
+  if (snapshot.devPerspective === 'developer') return;
+  const snapshotGap = number(snapshot.maxCoverageGapSeconds);
   const result = verifyViewingCoverage(
     videos.map((row) => ({ videoId: text(row.video_id), sequence: number(row.sequence), durationSeconds: number(row.duration_seconds) })),
     checkpoints.map((row) => ({ sequence: number(row.sequence), videoId: text(row.video_id), mediaTime: number(row.media_time) })),
@@ -1188,6 +1211,7 @@ function mapRun(row: Row): AdminRunSummary {
     completedAt: optionalIso(row.completed_at), releaseReason: row.release_reason ? text(row.release_reason) : null,
     attemptCount: number(row.attempt_count), lastAttemptStatus: row.attempt_status ? text(row.attempt_status) : null,
     invalidationReason: row.invalidation_reason ? text(row.invalidation_reason) : null,
+    devPerspective: row.dev_perspective ? text(row.dev_perspective) : row.dev_mode === 'true' ? 'dev' : null,
   };
 }
 
@@ -1215,6 +1239,7 @@ export async function adminParticipantLive(context: AuthContext, id: string): Pr
       (SELECT COUNT(*)::integer FROM attempts x WHERE x.assignment_id = a.id) AS attempt_count,
       t.id AS attempt_id, t.status AS attempt_status, t.attempt_number, t.source_mode, t.current_video_sequence,
       t.started_at AS attempt_started_at, t.lease_expires_at, t.invalidation_reason,
+      t.policy_snapshot->>'devPerspective' AS dev_perspective, t.policy_snapshot->>'devMode' AS dev_mode,
       COALESCE(t.lease_expires_at > clock_timestamp(), FALSE) AS lease_alive
     FROM assignments a LEFT JOIN combinations c ON c.id = a.combination_id
     LEFT JOIN LATERAL (SELECT * FROM attempts WHERE assignment_id = a.id ORDER BY attempt_number DESC LIMIT 1) t ON TRUE

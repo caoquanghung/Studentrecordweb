@@ -54,7 +54,7 @@ export const studyClient = {
   join: (token: string) => request<StudyStatus>('/api/study/join', { method: 'POST', body: JSON.stringify({ token }) }),
   assignment: () => request<StudyStatus>('/api/study/assignment', { method: 'POST', body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }) }),
   readiness: (sourceMode: SourceMode, ready = true, metrics: Record<string, unknown> = {}) => request<{ ready: boolean; sourceMode: SourceMode }>('/api/study/readiness', { method: 'POST', body: JSON.stringify({ sourceMode, ready, metrics }) }),
-  start: (sourceMode: SourceMode) => request<StudyStatus>('/api/study/attempts', { method: 'POST', body: JSON.stringify({ sourceMode, idempotencyKey: crypto.randomUUID() }) }),
+  start: (sourceMode: SourceMode, testPerspective?: 'participant' | 'developer' | null) => request<StudyStatus>('/api/study/attempts', { method: 'POST', body: JSON.stringify({ sourceMode, testPerspective: testPerspective ?? undefined, idempotencyKey: crypto.randomUUID() }) }),
   heartbeat: (attemptId: string, controlVersion: number) => request<unknown>(`/api/study/attempts/${attemptId}/heartbeat`, { method: 'POST', body: JSON.stringify({ controlVersion }) }),
   events: (attemptId: string, controlVersion: number, events: TelemetryEvent[]) => request<{ acceptedThrough: number }>(`/api/study/attempts/${attemptId}/events`, { method: 'POST', body: JSON.stringify({ controlVersion, events }) }),
   videoComplete: (attemptId: string, controlVersion: number) => request<StudyStatus>(`/api/study/attempts/${attemptId}/video-complete`, { method: 'POST', body: JSON.stringify({ controlVersion }) }),

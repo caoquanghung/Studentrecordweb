@@ -51,6 +51,71 @@ export const DEV_FIXED_RULES = [
   'Lỗi media, lỗi đồng bộ telemetry, thiếu coverage',
 ] as const;
 
+/**
+ * Which point of view an admin tests from (owner 2026-12-06). Chosen before Start and fixed for the
+ * attempt, because the server snapshots it:
+ * - `participant`: every rule applies exactly as for a real participant;
+ * - `developer`: ticked client rules are only logged, and the server skips viewing coverage and the
+ *   playback-time ratio for this attempt, so later steps can be reached quickly.
+ */
+export type DevPerspective = 'participant' | 'developer';
+
+export const DEV_PERSPECTIVES: readonly { id: DevPerspective; label: string; description: string }[] = [
+  {
+    id: 'participant',
+    label: 'Góc nhìn participant',
+    description: 'Mọi quy tắc áp dụng như với participant thật: vi phạm sẽ huỷ phiên, server kiểm tra coverage và thời gian xem.',
+  },
+  {
+    id: 'developer',
+    label: 'Góc nhìn nhà phát triển',
+    description: 'Bỏ qua các quy tắc đã chọn, cho tua và đổi tốc độ; server bỏ qua coverage và thời gian xem cho lần chạy này.',
+  },
+];
+
+export function isDevPerspective(value: unknown): value is DevPerspective {
+  return value === 'participant' || value === 'developer';
+}
+
+/**
+ * The perspective a new attempt runs under. Only dev-mode users choose one (default `participant`);
+ * anyone else gets null and always runs under the real rules, whatever the request says.
+ */
+export function resolvePerspective(devModeUser: boolean, requested: DevPerspective | null | undefined): DevPerspective | null {
+  if (!devModeUser) return null;
+  return requested === 'developer' ? 'developer' : 'participant';
+}
+
+/** Whether a broken rule is only logged: never from the participant perspective. */
+export function bypassAllowed(perspective: DevPerspective | null | undefined, rules: ReadonlySet<DevRule>, rule: DevRule) {
+  return perspective === 'developer' && rules.has(rule);
+}
+
+const PERSPECTIVE_KEY = 'studentweb-dev-perspective';
+
+/** The `devPerspective` query parameter wins, then the saved choice; null until the admin chooses. */
+export function loadDevPerspective(search: string): DevPerspective | null {
+  const fromQuery = new URLSearchParams(search).get('devPerspective');
+  if (isDevPerspective(fromQuery)) {
+    saveDevPerspective(fromQuery);
+    return fromQuery;
+  }
+  try {
+    const saved = window.localStorage.getItem(PERSPECTIVE_KEY);
+    return isDevPerspective(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDevPerspective(perspective: DevPerspective) {
+  try {
+    window.localStorage.setItem(PERSPECTIVE_KEY, perspective);
+  } catch {
+    // Storage can be unavailable; the choice then lasts for this page only.
+  }
+}
+
 const RULE_IDS = new Set<string>(DEV_RULES.map((rule) => rule.id));
 const STORAGE_KEY = 'studentweb-dev-bypass';
 

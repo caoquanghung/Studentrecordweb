@@ -154,3 +154,10 @@
   font: 700 12px var(--font-geist-mono, monospace);
   cursor: pointer;
 }
+
+.perspectiveDeveloper, .perspectiveParticipant, .perspectiveNone { padding: 7px 12px; font-weight: 800; font-size: 11px; }
+.perspectiveDeveloper { color: #111827; background: #fb923c; }
+.perspectiveParticipant { color: white; background: #2563eb; }
+.perspectiveNone { color: #111827; background: #fde68a; }
+.choice { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 6px; cursor: pointer; }
+.choice small { display: block; color: var(--dev-muted); }

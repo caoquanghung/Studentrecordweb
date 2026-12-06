@@ -175,12 +175,13 @@ export function AdminParticipantLive({ participantId }: { participantId: string 
 
     <section className={styles.panel}>
       <h2>Các lần chạy</h2>
-      {data.runs.length === 0 ? <p>Chưa có lần chạy nào.</p> : <div className={styles.tableWrap}><table><thead><tr><th>Nhận lúc</th><th>Combination</th><th>Trạng thái</th><th>Phân bổ</th><th>Attempts</th><th>Kết quả attempt cuối</th></tr></thead><tbody>
+      {data.runs.length === 0 ? <p>Chưa có lần chạy nào.</p> : <div className={styles.tableWrap}><table><thead><tr><th>Nhận lúc</th><th>Combination</th><th>Trạng thái</th><th>Phân bổ</th><th>Attempts</th><th>Kết quả attempt cuối</th><th>Dev</th></tr></thead><tbody>
         {data.runs.map((run) => <tr key={run.assignmentId}>
           <td>{time(run.assignedAt)}</td><td>{run.combinationTitle || run.combinationId}</td>
           <td>{RUN_STATUS[run.status] ?? run.status}{run.releaseReason ? ` (${run.releaseReason})` : ''}</td>
           <td>{run.selectorVersion}</td><td>{run.attemptCount}</td>
           <td>{run.lastAttemptStatus ?? '—'}{run.invalidationReason ? ` · ${run.invalidationReason}` : ''}</td>
+          <td>{run.devPerspective ? <span className={styles.testBadge}>{run.devPerspective === 'developer' ? 'Dev · nhà phát triển' : run.devPerspective === 'participant' ? 'Dev · participant' : 'Dev'}</span> : '—'}</td>
         </tr>)}
       </tbody></table></div>}
     </section>

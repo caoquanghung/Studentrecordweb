@@ -141,6 +141,8 @@ export interface StudyStatus {
     minimumPlaybackRatio?: number;
     /** Dev mode only: largest checkpoint jump that still counts as contiguous viewing. */
     maxCoverageGapSeconds?: number;
+    /** Dev mode only: the perspective the running attempt was started with (from its snapshot). */
+    devPerspective?: 'participant' | 'developer';
   };
 }
 

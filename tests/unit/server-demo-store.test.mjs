@@ -585,3 +585,44 @@ test('the consent name becomes the participant name admins see', () => {
   assert.equal(api.demoAdminParticipantLive(id).participant.name, 'Nguyễn Minh Anh');
   assert.equal(api.demoAdminParticipants().find((row) => row.id === id).typedName, 'Nguyễn Minh Anh');
 });
+
+/** Starts an attempt and records checkpoints that skip almost all of every video (a seek to the end). */
+function skipThroughPlaylist(api, email, perspective) {
+  api.demoSaveConsent(email, true);
+  api.demoSavePreStudy(email, { age: 21 });
+  api.demoAssign(email);
+  api.demoReadiness(email, 'stream', {});
+  const attempt = api.demoStart(email, 'stream', perspective);
+  const videos = api.demoStatus(email, 'admin').combination.videos;
+  let sequence = 1;
+  const events = [];
+  for (const video of videos) {
+    events.push(event(`${video.id}-a`, sequence++, 'playback_checkpoint', { videoId: video.id, mediaTime: 0 }));
+    events.push(event(`${video.id}-b`, sequence++, 'playback_checkpoint', { videoId: video.id, mediaTime: video.durationSeconds + 60 }));
+    events.push(event(`${video.id}-end`, sequence++, 'video_ended', { videoId: video.id, videoSequence: video.sequence }));
+  }
+  return { attempt, events };
+}
+
+test('the developer perspective skips viewing coverage and marks the participant as test data', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  const { attempt, events } = skipThroughPlaylist(api, email, 'developer');
+  assert.equal(api.demoStatus(email, 'admin').policy.devPerspective, 'developer');
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, events);
+  api.demoAssertViewingCoverage(email, attempt.id);
+  const id = api.demoStatus(email, 'admin').participantId;
+  assert.equal(api.demoAdminParticipantLive(id).participant.isTest, true);
+  assert.equal(api.demoAdminParticipantLive(id).runs[0].devPerspective, 'developer');
+});
+
+test('the participant perspective keeps the real coverage check', () => {
+  const api = fixture();
+  const email = 'student.demo@example.com';
+  const { attempt, events } = skipThroughPlaylist(api, email, 'participant');
+  assert.equal(api.demoStatus(email, 'admin').policy.devPerspective, 'participant');
+  api.demoAppendEvents(email, attempt.id, attempt.controlVersion, events.slice(0, 2));
+  assert.throws(() => api.demoAssertViewingCoverage(email, attempt.id), expectCode('VIEWING_COVERAGE_INCOMPLETE'));
+  const id = api.demoStatus(email, 'admin').participantId;
+  assert.equal(api.demoAdminParticipantLive(id).participant.isTest, false);
+});

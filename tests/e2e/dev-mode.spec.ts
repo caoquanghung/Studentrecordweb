@@ -19,7 +19,7 @@ async function toRuntime(page: Page, bypass: string) {
   await page.getByRole('button', { name: /Tải về trình duyệt/ }).click();
   await page.getByRole('button', { name: 'Tải video về trình duyệt' }).click();
   await expect(page.getByText(/Đã tải và xác minh 2 video/)).toBeVisible({ timeout: 60_000 });
-  await page.goto(`/study/run?source=zip&devMute=1&devBypass=${bypass}`);
+  await page.goto(`/study/run?source=zip&devMute=1&devPerspective=developer&devBypass=${bypass}`);
   await expect(page.getByTestId('dev-panel-open')).toBeVisible();
   await page.getByRole('checkbox', { name: /Tôi đã đóng các ứng dụng/ }).check();
   await page.getByRole('button', { name: 'Bắt đầu study' }).click();

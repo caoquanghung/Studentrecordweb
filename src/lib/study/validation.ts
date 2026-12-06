@@ -49,6 +49,15 @@ export function sourceMode(value: unknown): SourceMode {
   return value;
 }
 
+/** Optional dev-mode test perspective sent with Start; the server honours it only for dev-mode users. */
+export function testPerspective(value: unknown): 'participant' | 'developer' | null {
+  if (value == null) return null;
+  if (value !== 'participant' && value !== 'developer') {
+    throw new StudyError(422, 'INVALID_TEST_PERSPECTIVE', 'Test perspective must be participant or developer.');
+  }
+  return value;
+}
+
 export function controlVersion(value: unknown) {
   if (!Number.isSafeInteger(value) || Number(value) <= 0) throw new StudyError(422, 'INVALID_CONTROL_VERSION', 'A valid control version is required.');
   return Number(value);

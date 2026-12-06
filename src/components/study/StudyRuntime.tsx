@@ -21,7 +21,12 @@ import {
   restorePreparedPackage,
 } from '@/lib/study/local-package';
 import {
+  DEV_PERSPECTIVES,
   DEV_RULES,
+  bypassAllowed,
+  loadDevPerspective,
+  saveDevPerspective,
+  type DevPerspective,
   loadDevBypass,
   devSeekEndTarget,
   loadDevMute,
@@ -102,7 +107,19 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   const [devBypass, setDevBypass] = useState<ReadonlySet<DevRule>>(() => new Set());
   const [devLog, setDevLog] = useState<DevLogEntry[]>([]);
 
-  const devBypasses = useCallback((rule: DevRule) => devModeRef.current && devBypassRef.current.has(rule), []);
+  /**
+   * Test perspective: chosen before Start, then the server's value for the running attempt.
+   * Bypasses apply only from the developer perspective (bypassAllowed).
+   */
+  const perspectiveRef = useRef<DevPerspective | null>(null);
+  const [devPerspective, setDevPerspectiveState] = useState<DevPerspective | null>(null);
+  const applyPerspective = useCallback((value: DevPerspective | null) => {
+    perspectiveRef.current = value;
+    setDevPerspectiveState(value);
+  }, []);
+  const devBypasses = useCallback((rule: DevRule) => (
+    devModeRef.current && bypassAllowed(perspectiveRef.current, devBypassRef.current, rule)
+  ), []);
 
   const logDev = useCallback((reason: string, bypassed: boolean) => {
     if (!devModeRef.current) return;
@@ -169,12 +186,12 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   /** A bypassable rule was broken: dev mode may log it instead of invalidating. */
   const violation = useCallback((rule: DevRule, reason: string) => {
     if (!armedRef.current) return;
-    if (devModeRef.current && devBypassRef.current.has(rule)) {
+    if (devBypasses(rule)) {
       logDev(reason, true);
       return;
     }
     void invalidate(reason);
-  }, [invalidate, logDev]);
+  }, [devBypasses, invalidate, logDev]);
 
   function createEvent(eventType: string, payload: Record<string, unknown> = {}): TelemetryEvent {
     sequenceRef.current += 1;
@@ -205,6 +222,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       setStatus(next);
       if (next.policy?.devMode) {
         devModeRef.current = true;
+        applyPerspective(loadDevPerspective(window.location.search));
         const initial = loadDevBypass(window.location.search);
         devBypassRef.current = initial;
         setDevBypass(initial);
@@ -252,7 +270,7 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       transition('error');
     });
     return () => { current = false; };
-  }, [initialSourceMode, invalidate, router, transition]);
+  }, [applyPerspective, initialSourceMode, invalidate, router, transition]);
 
   useEffect(() => {
     const hidden = () => {
@@ -376,9 +394,11 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
       await refreshReadiness();
       stage = 'Server chưa cho phép bắt đầu';
       setStartStage('Đang bắt đầu…');
-      const next = await studyClient.start(initialSourceMode);
+      const next = await studyClient.start(initialSourceMode, devModeRef.current ? perspectiveRef.current : null);
       if (!next.attempt) throw new Error('Server không trả về attempt hợp lệ.');
       attemptCreated = true;
+      // The server's snapshot is authoritative for the rest of this attempt.
+      if (devModeRef.current) applyPerspective(next.policy?.devPerspective ?? 'participant');
       stage = 'Không thể phát video';
       authorityRef.current = {
         attemptId: next.attempt.id,
@@ -617,8 +637,17 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
     },
   }), [invalidate, logDev]);
 
+  const perspectiveLocked = ['watching', 'post-study'].includes(phase);
+  const choosePerspective = (value: DevPerspective) => {
+    if (perspectiveLocked) return;
+    saveDevPerspective(value);
+    applyPerspective(value);
+  };
   const devPanel = status?.policy?.devMode ? <DevPanel
     phase={phase}
+    perspective={devPerspective}
+    perspectiveLocked={perspectiveLocked}
+    onPerspective={choosePerspective}
     bypass={devBypass}
     muted={devMuted}
     onToggle={(rule, enabled) => {
@@ -651,11 +680,19 @@ export function StudyRuntime({ initialSourceMode }: { initialSourceMode: SourceM
   if (phase === 'ready') return <>{devPanel}<div className={styles.readyShell}><section className={styles.readyCard}><header className={styles.readyHeader}><span>Xác nhận cuối cùng</span><h1>Sẵn sàng bắt đầu study?</h1><p>Từ thời điểm bấm nút bên dưới đến khi khảo sát cuối được gửi thành công, phiên phải diễn ra liên tục.</p></header><div className={styles.readyBody}>
     <ul className={styles.ruleList}><li className={styles.rule}><Icon name="check" /> Video chạy tự động theo thứ tự ở tốc độ 1×.</li><li className={styles.rule}><Icon name="check" /> Không chuyển tab, thu nhỏ, tải lại hoặc thoát toàn màn hình.</li><li className={styles.rule}><Icon name="check" /> Không pause, tua, bỏ qua hoặc thay đổi tốc độ.</li><li className={styles.rule}><Icon name="check" /> Sự cố kỹ thuật cũng yêu cầu xem lại playlist từ đầu.</li></ul>
     {retrying && <p className={styles.reservation}><span>Lần xem trước không hợp lệ nên dữ liệu xem của lần đó đã bị xóa. Lần này bạn xem lại playlist từ video đầu tiên.</span></p>}
+    {status?.policy?.devMode && <fieldset className={styles.perspective} data-testid="dev-perspective-choice">
+      <legend>Dev mode: bạn đang kiểm thử từ góc nhìn nào?</legend>
+      {DEV_PERSPECTIVES.map((option) => <label key={option.id} className={devPerspective === option.id ? styles.perspectiveActive : undefined}>
+        <input type="radio" name="dev-perspective" value={option.id} checked={devPerspective === option.id} onChange={() => choosePerspective(option.id)} data-testid={`dev-perspective-${option.id}`} />
+        <span><strong>{option.label}</strong><small>{option.description}</small></span>
+      </label>)}
+      {!devPerspective && <p className={styles.error}>Chọn một góc nhìn để bắt đầu.</p>}
+    </fieldset>}
     <label className={styles.confirm}><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>Tôi đã đóng các ứng dụng gây xao nhãng, kiểm tra âm thanh và sẵn sàng hoàn thành liên tục.</span></label>
     {status?.assignment && ['reserved', 'retry_required'].includes(status.assignment.status) && <div className={styles.reservation}><span>Suất còn hiệu lực</span><Countdown key={status.assignment.reservationExpiresAt} className={styles.countdown} expiresAt={status.assignment.reservationExpiresAt} serverTime={status.serverTime} onExpire={markReservationExpired} /></div>}
     {reservationExpired && <p className={styles.error}>Đã hết thời hạn giữ suất. Hãy quay lại trang chính để nhận playlist mới.</p>}
     {error && <p className={styles.error}>{error}</p>}
-    <button className={styles.start} type="button" disabled={!confirmed || busy || reservationExpired} onClick={() => void start()}><Icon name="play" /> {busy ? (startStage || 'Đang bắt đầu…') : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
+    <button className={styles.start} type="button" disabled={!confirmed || busy || reservationExpired || Boolean(status?.policy?.devMode && !devPerspective)} onClick={() => void start()}><Icon name="play" /> {busy ? (startStage || 'Đang bắt đầu…') : 'Bắt đầu study'}</button><Link className={styles.back} href="/">Chưa sẵn sàng — quay lại bước chuẩn bị</Link>
   </div></section></div></>;
 
   const combination = status?.combination;

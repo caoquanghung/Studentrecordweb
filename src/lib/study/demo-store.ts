@@ -85,6 +85,8 @@ interface DemoParticipant {
   preStudyRun?: number;
   /** Name typed when giving consent; admins see it as the participant's name. */
   typedName?: string;
+  /** Perspective the current attempt was started with in dev mode (plan: dev test perspectives). */
+  devPerspective?: 'participant' | 'developer' | null;
   /** Marked as test data by an admin; left out of exports by default (BR-15.15). */
   isTest?: boolean;
   /** Grace extensions used by the current assignment (BR-9.6). */
@@ -265,7 +267,11 @@ export function demoStatus(email: string, role: 'student' | 'admin'): StudyStatu
     postStudySubmitted: Boolean(item.postStudy), completed: item.completed,
     completedRuns: item.completedRuns ?? (item.completed ? 1 : 0),
     serverTime: now().toISOString(),
-    policy: demoPolicy(role),
+    policy: {
+      ...demoPolicy(role),
+      ...(item.devPerspective && item.attempt && ['watching', 'post_study', 'completing'].includes(item.attempt.status)
+        ? { devPerspective: item.devPerspective } : {}),
+    },
   };
 }
 
@@ -359,7 +365,7 @@ export function demoReadiness(email: string, sourceMode: SourceMode, metrics: Re
   return { status: 'passed', sourceMode, metrics, expiresAt: new Date(Date.now() + getStudyConfig().readinessTtlSeconds * 1000).toISOString() };
 }
 
-export function demoStart(email: string, sourceMode: SourceMode) {
+export function demoStart(email: string, sourceMode: SourceMode, perspective: 'participant' | 'developer' | null = null) {
   const item = participant(email);
   expire(item);
   if (!item.assignment || item.assignment.status === 'released') throw new StudyError(409, 'RESERVATION_EXPIRED', 'The reservation expired.');
@@ -376,6 +382,8 @@ export function demoStart(email: string, sourceMode: SourceMode) {
   item.assignment.status = 'active';
   item.assignment.stateVersion += 1;
   item.telemetry = [];
+  item.devPerspective = perspective;
+  if (perspective === 'developer') item.isTest = true;
   return clone(item.attempt);
 }
 
@@ -481,6 +489,7 @@ export function demoAssertViewingCoverage(email: string, attemptId: string) {
   const item = participant(email);
   const combination = combinationFor(item);
   if (!combination || item.attempt?.id !== attemptId) return;
+  if (item.devPerspective === 'developer') return;
   const result = verifyViewingCoverage(
     combination.videos.map((video) => ({ videoId: video.id, sequence: video.sequence, durationSeconds: video.durationSeconds })),
     item.telemetry
@@ -749,6 +758,7 @@ function demoRun(item: DemoParticipant): AdminRunSummary | null {
     assignedAt: item.assignment.assignedAt, reservationExpiresAt: item.assignment.reservationExpiresAt,
     completedAt: null, releaseReason: null, attemptCount: item.attempt ? item.attempt.attemptNumber : 0,
     lastAttemptStatus: item.attempt?.status ?? null, invalidationReason: null,
+    devPerspective: item.attempt ? item.devPerspective ?? null : null,
   };
 }
 

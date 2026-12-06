@@ -70,6 +70,12 @@ function devModeEnabled() {
   return true;
 }
 
+/**
+ * Playback-time ratio stored for developer-perspective attempts. complete_study_attempt rejects a
+ * ratio <= 0, so a tiny positive value effectively disables the wall-time check (BR-13.1 exception).
+ */
+export const DEVELOPER_MIN_PLAYBACK_RATIO = 0.000001;
+
 /** Whether a user with this role gets the debug mode: everyone in dev mode, admins in admin dev mode. */
 export function devModeFor(config: StudyConfig, role: 'student' | 'admin') {
   return config.devMode || (config.adminDevMode && role === 'admin');

@@ -25,6 +25,20 @@ Server-side protections stay in force: lease expiry, control version, telemetry 
 - To skip through a playlist and still complete, set on the dev branch only: `STUDY_MAX_COVERAGE_GAP_SECONDS=100000` and `STUDY_MIN_PLAYBACK_RATIO=0.01`. They are read into `policy_snapshot` at Start, so they apply to new attempts. They are not tied to dev mode: never set them in production.
 - Faster playback passes only while wall time stays at least `STUDY_MIN_PLAYBACK_RATIO` × the playlist duration and checkpoints stay within the coverage gap. The panel shows the highest safe rate. To use higher rates on the dev branch, lower `STUDY_MIN_PLAYBACK_RATIO` (for example `0.1`).
 
+### Test perspectives (owner 2026-12-06, BR-1.11)
+
+Before **Bắt đầu study**, a dev-mode user must choose how to test; Start stays disabled until a choice is made, and the choice is fixed for the attempt (the server stores it in `policy_snapshot.devPerspective`):
+
+| | Participant perspective | Developer perspective |
+| --- | --- | --- |
+| Client rules (BR-8.2, 8.3) | Invalidate as for a real participant | Ticked rules are only logged |
+| Viewing coverage (BR-11.2) | Checked | Skipped for this attempt |
+| Playback time ≥ 90 % (BR-13.1) | Checked | Skipped for this attempt |
+| Pause, speed, seek, seek-to-end | Hidden | Available |
+| Form autofill, mute, simulate violation | Available | Available |
+
+Developer runs mark the participant as test data at Start. They still count toward quota, so clean them up before real collection (`note/config.md` §11). The perspective badge sits at the top of the DEV panel, and the participant detail page labels each run `Dev · participant` or `Dev · nhà phát triển`.
+
 ## 2. Enabling it
 
 Dev mode works only under `next dev`. It fails closed: the server throws on every request when the guard is not met.
@@ -51,6 +65,7 @@ With no `DATABASE_URL` (or without Clerk), the app uses the in-memory demo store
 
 ## 3. For automated agents
 
+- Choose the perspective with `devPerspective=participant|developer` on `/study/run` (saved in `localStorage`); Start is disabled until one is chosen.
 - Preselect bypassed rules with the query parameter `devBypass` on `/study/run`: `all`, `none`, or a comma-separated list, for example `/study/run?source=stream&devBypass=window-blurred,page-hidden,fullscreen`. The choice is saved in `localStorage` and the panel checkboxes (`dev-bypass-<rule>`, `dev-bypass-all`, `dev-bypass-none`) can change it.
 - Add `devMute=1` (or tick `dev-mute`) when the browser has no audio output. In Playwright-launched Chrome on the owner's machine (2026-12-06, sandboxed run), unmuted videos stayed at 0 s while muted ones played. Muting is a dev-mode convenience; participants always play with sound.
 - The panel opens while a video plays and folds into a **DEV** button (`dev-panel-open`) on the other screens, so it never covers Start, the post-study form or the retry screen. Open it with `dev-panel-open` before reading its state there.

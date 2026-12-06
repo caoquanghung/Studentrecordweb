@@ -166,3 +166,24 @@ test('debug-mode flags tolerate dashboard formatting but nothing else', () => {
   // The everyone-mode flag is parsed the same way, so a formatted value is still refused in production.
   assert.throws(() => loadConfig({ ...production, STUDENTWEB_DEV_MODE: ' TRUE ' }).getStudyConfig(), /must not be enabled in production/);
 });
+
+test('only dev-mode users choose a perspective; the participant perspective never bypasses', () => {
+  assert.equal(devMode.resolvePerspective(false, 'developer'), null, 'a participant asking for developer is ignored');
+  assert.equal(devMode.resolvePerspective(true, 'developer'), 'developer');
+  assert.equal(devMode.resolvePerspective(true, 'participant'), 'participant');
+  assert.equal(devMode.resolvePerspective(true, null), 'participant', 'no choice means the real rules');
+
+  const all = devMode.parseDevBypass('all');
+  assert.equal(devMode.bypassAllowed('participant', all, 'window-blurred'), false);
+  assert.equal(devMode.bypassAllowed(null, all, 'window-blurred'), false);
+  assert.equal(devMode.bypassAllowed('developer', all, 'window-blurred'), true);
+  assert.equal(devMode.bypassAllowed('developer', devMode.parseDevBypass('page-hidden'), 'window-blurred'), false);
+  assert.equal(devMode.isDevPerspective('developer'), true);
+  assert.equal(devMode.isDevPerspective('admin'), false);
+});
+
+test('the Start request validates the perspective field', () => {
+  assert.equal(validation.testPerspective(undefined), null);
+  assert.equal(validation.testPerspective('developer'), 'developer');
+  assert.throws(() => validation.testPerspective('god-mode'), (cause) => cause.code === 'INVALID_TEST_PERSPECTIVE');
+});
