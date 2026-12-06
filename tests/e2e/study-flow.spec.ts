@@ -1,5 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
 
+/** Answers every pre-study v2 question (spec C-20: all required, nothing preselected). */
+async function fillPreStudy(page: Page) {
+  await page.getByLabel(/^Tuổi/).fill('21');
+  await page.getByLabel(/^Giới tính/).selectOption('prefer-not');
+  await page.getByLabel(/Trình độ học vấn/).selectOption('undergraduate');
+  await page.getByLabel(/Ngành hoặc lĩnh vực học/).fill('Khoa học máy tính');
+  await page.getByTestId('familiarity-3').check();
+  await page.getByLabel(/Bạn đã học chủ đề này/).selectOption('no');
+  await page.getByLabel(/Tần suất học qua video/).selectOption('weekly');
+  await page.getByTestId('languageComfort-4').check();
+  await page.getByLabel(/Điều gì về nghe, nhìn/).fill('Nghe nhìn bình thường, dùng tai nghe');
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.localStorage.clear();
@@ -22,9 +35,12 @@ test('completes the invited participant flow through an idempotent reserved play
   await accept.click();
 
   await expect(page.getByRole('heading', { name: 'Một vài thông tin về bạn' })).toBeVisible();
-  await page.getByLabel(/^Tuổi/).fill('21');
-  await page.getByLabel(/Trình độ học vấn/).selectOption('undergraduate');
-  await page.getByLabel(/Mức độ quen thuộc/).selectOption('3');
+  // C-20: nothing is preselected and every question is required.
+  await page.getByRole('button', { name: 'Lưu và phân bổ playlist' }).click();
+  await expect(page.getByText('Câu này là bắt buộc.').first()).toBeVisible();
+  await expect(page.getByText('Đã trả lời 0/9 câu')).toBeVisible();
+  await fillPreStudy(page);
+  await expect(page.getByText('Đã trả lời 9/9 câu')).toBeVisible();
   await page.getByRole('button', { name: 'Lưu và phân bổ playlist' }).click();
 
   await expect(page.getByRole('heading', { name: 'Sẵn sàng nhận tổ hợp bài giảng' })).toBeVisible();
@@ -59,9 +75,7 @@ async function reachPreparation(page: Page) {
     for (const checkbox of await page.getByRole('checkbox').all()) await checkbox.check();
     await page.getByLabel(/Họ tên xác nhận/).fill('Nguyễn Minh Anh');
     await page.getByRole('button', { name: 'Đồng ý và tiếp tục' }).click();
-    await page.getByLabel(/^Tuổi/).fill('21');
-    await page.getByLabel(/Trình độ học vấn/).selectOption('undergraduate');
-    await page.getByLabel(/Mức độ quen thuộc/).selectOption('3');
+    await fillPreStudy(page);
     await page.getByRole('button', { name: 'Lưu và phân bổ playlist' }).click();
     await page.getByRole('button', { name: 'Nhận playlist của tôi' }).click();
   }

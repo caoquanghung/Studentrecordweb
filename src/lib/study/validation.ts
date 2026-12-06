@@ -77,11 +77,16 @@ function enumValue(value: unknown, allowed: readonly string[], field: string) {
   return value;
 }
 
-function boundedText(value: unknown, maximum: number, field: string) {
-  if (value == null) return '';
-  if (typeof value !== 'string' || value.length > maximum) {
-    throw new StudyError(422, 'INVALID_FORM_RESPONSE', `${field} is too long.`);
+
+/** Minimum length of a required text answer after trimming (C-20: real content, no "none" shortcut). */
+export const MIN_TEXT_ANSWER_LENGTH = 2;
+
+/** Required free-text answer: trimmed length between MIN_TEXT_ANSWER_LENGTH and `maximum`. */
+function requiredText(value: unknown, maximum: number, field: string) {
+  if (typeof value !== 'string' || value.trim().length < MIN_TEXT_ANSWER_LENGTH) {
+    throw new StudyError(422, 'INVALID_FORM_RESPONSE', `${field} is required.`);
   }
+  if (value.length > maximum) throw new StudyError(422, 'INVALID_FORM_RESPONSE', `${field} is too long.`);
   return value.trim();
 }
 
@@ -94,22 +99,20 @@ function integerChoice(value: unknown, minimum: number, maximum: number, field: 
 }
 
 export function preStudyAnswers(value: unknown) {
+  // C-20 (pre-v2): every question is required.
   const answers = requireObject(value);
-  const gender = answers.gender === '' || answers.gender == null
-    ? null
-    : enumValue(answers.gender, ['woman', 'man', 'non-binary', 'self-describe', 'prefer-not'], 'gender');
   return {
     age: integerChoice(answers.age, 6, 120, 'age'),
-    gender,
+    gender: enumValue(answers.gender, ['woman', 'man', 'non-binary', 'self-describe', 'prefer-not'], 'gender'),
     education: enumValue(answers.education, [
       'primary', 'lower-secondary', 'upper-secondary', 'college', 'undergraduate', 'postgraduate', 'other',
     ], 'education'),
-    major: boundedText(answers.major, 120, 'major'),
+    major: requiredText(answers.major, 120, 'major'),
     familiarity: integerChoice(answers.familiarity, 1, 5, 'familiarity'),
     priorStudy: enumValue(answers.priorStudy, ['no', 'self-study', 'course', 'work'], 'priorStudy'),
     videoFrequency: enumValue(answers.videoFrequency, ['never', 'monthly', 'weekly', 'several-weekly', 'daily'], 'videoFrequency'),
     languageComfort: integerChoice(answers.languageComfort, 1, 5, 'languageComfort'),
-    supportNeeds: boundedText(answers.supportNeeds, 500, 'supportNeeds'),
+    supportNeeds: requiredText(answers.supportNeeds, 500, 'supportNeeds'),
   };
 }
 
@@ -123,8 +126,9 @@ export function postStudyAnswers(value: unknown) {
   ], 'pace');
   normalized.technicalProblem = enumValue(answers.technicalProblem, ['no', 'yes', 'unsure'], 'technicalProblem');
   normalized.distraction = enumValue(answers.distraction, ['no', 'yes', 'prefer-not'], 'distraction');
-  normalized.helped = boundedText(answers.helped, 1000, 'helped');
-  normalized.improve = boundedText(answers.improve, 1000, 'improve');
+  // C-20 (post-v2): the open questions are required too.
+  normalized.helped = requiredText(answers.helped, 1000, 'helped');
+  normalized.improve = requiredText(answers.improve, 1000, 'improve');
   return normalized;
 }
 

@@ -220,7 +220,7 @@ export const DEV_PRE_STUDY_ANSWERS: Readonly<Record<string, string>> = {
   priorStudy: 'no',
   videoFrequency: 'weekly',
   languageComfort: '4',
-  supportNeeds: '',
+  supportNeeds: 'Dev mode autofill',
 };
 
 /** Valid for postStudyAnswers() in validation.ts. */
@@ -236,7 +236,7 @@ export const DEV_POST_STUDY_ANSWERS: Readonly<Record<string, string>> = {
   technicalProblem: 'no',
   distraction: 'no',
   helped: 'Dev mode autofill',
-  improve: '',
+  improve: 'Dev mode autofill',
 };
 
 /** Form timing for autofilled submissions; `devAutofill` marks the stored record. */

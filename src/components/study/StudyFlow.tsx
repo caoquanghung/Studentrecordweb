@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { StudyApiError, studyClient } from '@/lib/study/client';
 import { useFormTiming } from '@/lib/study/form-timing';
+import { ChoiceField, RequiredLegend, ScaleField, TextField, useQuestionForm, type QuestionSpec } from './QuestionFields';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
 import { DEV_CONSENT_NAME, DEV_PRE_STUDY_ANSWERS, devTiming } from '@/lib/study/dev-mode';
 import {
@@ -77,31 +78,58 @@ function Consent({ submitting, onSubmit, back }: { submitting: boolean; onSubmit
   </StudyPanel>;
 }
 
+const PRE_STUDY_QUESTIONS: readonly QuestionSpec[] = [
+  { name: 'age', kind: 'integer', min: 6, max: 120 },
+  { name: 'gender', kind: 'choice' },
+  { name: 'education', kind: 'choice' },
+  { name: 'major', kind: 'text' },
+  { name: 'familiarity', kind: 'choice' },
+  { name: 'priorStudy', kind: 'choice' },
+  { name: 'videoFrequency', kind: 'choice' },
+  { name: 'languageComfort', kind: 'choice' },
+  { name: 'supportNeeds', kind: 'text' },
+];
+
+/** Pre-study v2 (spec C-20): every question required, nothing preselected, scales as radio rows. */
 function PreStudy({ submitting, onSubmit }: { submitting: boolean; onSubmit: (answers: Record<string, unknown>, timing: Record<string, unknown>) => void }) {
-  const formRef = useRef<HTMLFormElement>(null);
   const formTiming = useFormTiming();
+  const form = useQuestionForm(PRE_STUDY_QUESTIONS);
+  const field = (name: string) => ({ name, value: form.values[name] ?? '', error: form.errors[name], onChange: (value: string) => form.set(name, value) });
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const answers = Object.fromEntries(form.entries());
-    onSubmit(answers, formTiming());
+    const answers = form.validate();
+    if (answers) onSubmit(answers, formTiming());
   }
   return <StudyPanel eyebrow="Pre-study" title="Một vài thông tin về bạn" description="Câu trả lời có thể được thuật toán phân bổ playlist sử dụng. Chúng tôi không dùng câu trả lời tự đánh giá như một bài kiểm tra kiến thức.">
-    <form ref={formRef} className={styles.form} onSubmit={submit}>
+    <form className={styles.form} onSubmit={submit} noValidate>
+      <RequiredLegend answered={form.answered} total={form.total} />
       <section className={styles.section}><h2>Thông tin chung</h2><div className={styles.fieldGrid}>
-        <div className={styles.field}><label htmlFor="age">Tuổi <span className={styles.required}>*</span></label><input id="age" name="age" type="number" min="6" max="120" required /></div>
-        <div className={styles.field}><label htmlFor="gender">Giới tính</label><select id="gender" name="gender" defaultValue=""><option value="" disabled>Chọn một phương án</option><option value="woman">Nữ</option><option value="man">Nam</option><option value="non-binary">Phi nhị nguyên</option><option value="self-describe">Tự mô tả</option><option value="prefer-not">Không muốn trả lời</option></select></div>
-        <div className={styles.field}><label htmlFor="education">Trình độ học vấn hiện tại <span className={styles.required}>*</span></label><select id="education" name="education" required defaultValue=""><option value="" disabled>Chọn trình độ</option><option value="primary">Tiểu học</option><option value="lower-secondary">THCS</option><option value="upper-secondary">THPT</option><option value="college">Cao đẳng / nghề</option><option value="undergraduate">Đại học</option><option value="postgraduate">Sau đại học</option><option value="other">Khác</option></select></div>
-        <div className={styles.field}><label htmlFor="major">Ngành hoặc lĩnh vực học</label><input id="major" name="major" maxLength={120} /></div>
+        <TextField {...field('age')} label="Tuổi" type="number" min={6} max={120} />
+        <ChoiceField {...field('gender')} label="Giới tính" options={[
+          { value: 'woman', label: 'Nữ' }, { value: 'man', label: 'Nam' }, { value: 'non-binary', label: 'Phi nhị nguyên' },
+          { value: 'self-describe', label: 'Tự mô tả' }, { value: 'prefer-not', label: 'Không muốn trả lời' },
+        ]} />
+        <ChoiceField {...field('education')} label="Trình độ học vấn hiện tại" options={[
+          { value: 'primary', label: 'Tiểu học' }, { value: 'lower-secondary', label: 'THCS' }, { value: 'upper-secondary', label: 'THPT' },
+          { value: 'college', label: 'Cao đẳng / nghề' }, { value: 'undergraduate', label: 'Đại học' },
+          { value: 'postgraduate', label: 'Sau đại học' }, { value: 'other', label: 'Khác' },
+        ]} />
+        <TextField {...field('major')} label="Ngành hoặc lĩnh vực học" maxLength={120} hint="Ví dụ: Khoa học máy tính, lớp 11 chuyên Toán." />
       </div></section>
       <section className={styles.section}><h2>Kinh nghiệm học tập</h2><div className={styles.fieldGrid}>
-        <div className={styles.field}><label htmlFor="familiarity">Mức độ quen thuộc với chủ đề bài giảng <span className={styles.required}>*</span></label><select id="familiarity" name="familiarity" required defaultValue=""><option value="" disabled>Chọn từ 1 đến 5</option>{[1,2,3,4,5].map((value) => <option key={value} value={value}>{value} — {value === 1 ? 'Hoàn toàn chưa quen' : value === 5 ? 'Rất quen thuộc' : ''}</option>)}</select></div>
-        <div className={styles.field}><label htmlFor="priorStudy">Bạn đã học chủ đề này trước đây?</label><select id="priorStudy" name="priorStudy" defaultValue="no"><option value="no">Chưa</option><option value="self-study">Tự học</option><option value="course">Trong môn học</option><option value="work">Kinh nghiệm thực tế</option></select></div>
-        <div className={styles.field}><label htmlFor="videoFrequency">Tần suất học qua video <span className={styles.required}>*</span></label><select id="videoFrequency" name="videoFrequency" required defaultValue="weekly"><option value="never">Không bao giờ</option><option value="monthly">Hàng tháng</option><option value="weekly">Hàng tuần</option><option value="several-weekly">Nhiều lần mỗi tuần</option><option value="daily">Gần như mỗi ngày</option></select></div>
-        <div className={styles.field}><label htmlFor="languageComfort">Mức thoải mái với ngôn ngữ bài giảng <span className={styles.required}>*</span></label><select id="languageComfort" name="languageComfort" required defaultValue="3">{[1,2,3,4,5].map((value) => <option key={value} value={value}>{value} / 5</option>)}</select></div>
-        <div className={`${styles.field} ${styles.fieldFull}`}><label htmlFor="supportNeeds">Điều gì về nghe, nhìn, ngôn ngữ hoặc quy tắc xem mà nhóm nghiên cứu nên biết?</label><textarea id="supportNeeds" name="supportNeeds" maxLength={500} /><span className={styles.hint}>Không cần cung cấp chẩn đoán y tế.</span></div>
+        <div className={styles.fieldFull}><ScaleField {...field('familiarity')} label="Mức độ quen thuộc với chủ đề bài giảng" min={1} max={5} lowLabel="Hoàn toàn chưa quen" highLabel="Rất quen thuộc" /></div>
+        <ChoiceField {...field('priorStudy')} label="Bạn đã học chủ đề này trước đây?" options={[
+          { value: 'no', label: 'Chưa' }, { value: 'self-study', label: 'Tự học' }, { value: 'course', label: 'Trong môn học' },
+          { value: 'work', label: 'Kinh nghiệm thực tế' },
+        ]} />
+        <ChoiceField {...field('videoFrequency')} label="Tần suất học qua video" options={[
+          { value: 'never', label: 'Không bao giờ' }, { value: 'monthly', label: 'Hàng tháng' }, { value: 'weekly', label: 'Hàng tuần' },
+          { value: 'several-weekly', label: 'Nhiều lần mỗi tuần' }, { value: 'daily', label: 'Gần như mỗi ngày' },
+        ]} />
+        <div className={styles.fieldFull}><ScaleField {...field('languageComfort')} label="Mức thoải mái với ngôn ngữ bài giảng" min={1} max={5} lowLabel="Rất khó theo" highLabel="Rất thoải mái" /></div>
+        <div className={styles.fieldFull}><TextField {...field('supportNeeds')} multiline maxLength={500} label="Điều gì về nghe, nhìn, ngôn ngữ hoặc quy tắc xem mà nhóm nghiên cứu nên biết?" hint="Không cần cung cấp chẩn đoán y tế. Nếu không có gì đặc biệt, hãy mô tả ngắn điều kiện của bạn (ví dụ: nghe nhìn bình thường, dùng tai nghe)." /></div>
       </div></section>
-      <div className={participantStyles.actions}><button className={participantStyles.primary} type="submit" disabled={submitting}>{submitting ? 'Đang lưu…' : 'Lưu và phân bổ playlist'}</button></div>
+      <div className={participantStyles.actions}><button className={participantStyles.primary} type="submit" disabled={submitting} data-testid="pre-study-submit">{submitting ? 'Đang lưu…' : 'Lưu và phân bổ playlist'}</button></div>
     </form>
   </StudyPanel>;
 }

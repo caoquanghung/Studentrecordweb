@@ -287,7 +287,7 @@ export function demoSavePreStudy(email: string, answers: Record<string, unknown>
   if (!item.consented) throw new StudyError(409, 'CONSENT_REQUIRED', 'Consent is required before the pre-study form.');
   item.preStudy = clone(answers);
   item.preStudyRun = item.completedRuns ?? (item.completed ? 1 : 0);
-  return { submitted: true, version: 'pre-v1', answers: clone(answers) };
+  return { submitted: true, version: 'pre-v2', answers: clone(answers) };
 }
 
 export function demoAssign(email: string) {
@@ -471,7 +471,7 @@ export function demoSavePostStudy(email: string, answers: Record<string, unknown
     throw new StudyError(409, 'POST_STUDY_LOCKED', 'Finish every assigned video before post-study.');
   }
   item.postStudy = clone(answers);
-  return { submitted, version: 'post-v1', answers: clone(answers) };
+  return { submitted, version: 'post-v2', answers: clone(answers) };
 }
 
 export function demoInvalidate(email: string, attemptId: string, controlVersion: number, reason: string) {

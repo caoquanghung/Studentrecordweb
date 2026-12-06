@@ -51,11 +51,12 @@ vm.runInNewContext(source, {
 const { acknowledgedSequence, postStudyAnswers, preStudyAnswers } = exported.exports;
 
 test('normalizes the complete pre-study contract and rejects missing selector inputs', () => {
-  const valid = preStudyAnswers({
+  const complete = {
     age: '21', gender: 'prefer-not', education: 'undergraduate', major: ' HCI ',
     familiarity: '3', priorStudy: 'course', videoFrequency: 'weekly',
-    languageComfort: '4', supportNeeds: '',
-  });
+    languageComfort: '4', supportNeeds: 'Nghe nhìn bình thường',
+  };
+  const valid = preStudyAnswers(complete);
   assert.equal(valid.age, 21);
   assert.equal(valid.familiarity, 3);
   assert.equal(valid.major, 'HCI');
@@ -63,15 +64,30 @@ test('normalizes the complete pre-study contract and rejects missing selector in
     () => preStudyAnswers({ age: 21, education: 'undergraduate' }),
     (cause) => cause.code === 'INVALID_FORM_RESPONSE',
   );
+  // C-20 (pre-v2): every question is required, text needs at least 2 characters after trimming.
+  for (const [field, value] of [['gender', ''], ['gender', undefined], ['major', ' '], ['major', 'x'], ['priorStudy', undefined], ['supportNeeds', '']]) {
+    assert.throws(
+      () => preStudyAnswers({ ...complete, [field]: value }),
+      (cause) => cause.code === 'INVALID_FORM_RESPONSE',
+      `${field}=${JSON.stringify(value)} must be rejected`,
+    );
+  }
+  assert.equal(preStudyAnswers({ ...complete, major: ' Ab ' }).major, 'Ab');
 });
 
 test('requires every post-study scale and bounds free text', () => {
   const base = {
     understanding: '5', mentalDemand: '4', effort: '5', focusEase: '3',
     visualClarity: '6', audioClarity: '6', satisfaction: '5', pace: 'about-right',
-    technicalProblem: 'no', distraction: 'no', helped: '', improve: '',
+    technicalProblem: 'no', distraction: 'no', helped: 'Ví dụ minh hoạ', improve: 'Âm thanh nhỏ',
   };
   assert.equal(postStudyAnswers(base).satisfaction, 5);
+  // C-20 (post-v2): the open questions are required and need real text.
+  for (const field of ['helped', 'improve']) {
+    for (const value of ['', '   ', 'x', undefined]) {
+      assert.throws(() => postStudyAnswers({ ...base, [field]: value }), (cause) => cause.code === 'INVALID_FORM_RESPONSE');
+    }
+  }
   assert.throws(
     () => postStudyAnswers({ ...base, audioClarity: '8' }),
     (cause) => cause.code === 'INVALID_FORM_RESPONSE',
