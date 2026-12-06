@@ -38,16 +38,17 @@ Labels used throughout:
 | C-06 | A reservation lasts 30 minutes before starting the study. If it expires without a start, release the slot. The duration must be easy to change. |
 | C-07 | Participants may leave and return before starting. Preserve pre-study answers after reservation expiry and rerun assignment instead of repeating pre-study. |
 | C-08 | The strict participation period starts when the participant presses Start Study and continues through successful post-study submission. |
-| C-09 | Leaving the study, switching tabs, minimizing the window, or reloading during that period invalidates the attempt. Warn participants before starting. |
+| C-09 | Leaving the study, switching tabs, minimizing the window, or reloading during that period invalidates the attempt. Warn participants before starting. **Revised 2026-12-06:** the first incident in each rule group (leaving the page or window focus, including switching macOS Spaces; fullscreen exit; going offline) pauses the video and gives the participant a grace period to restore the correct state (5 s; 15 s for going offline), with a visible warning, a flashing tab title and a short beep. A second incident in the same group, or not recovering in time, invalidates the attempt. Reloading or closing the page still invalidates at once. |
 | C-10 | Technical interruption also requires starting the combination again. Do not resume partial viewing. |
 | C-11 | Delete viewing/study telemetry belonging to an invalid attempt. Preserve pre-study and post-study answers; do not delete the participant account or consent. |
 | C-12 | A retry uses the same combination and reservation while the reservation deadline has not elapsed. Each invalid attempt moves that deadline to min(deadline + 10 minutes, invalidation time + 30 minutes), at most 3 times per assignment; both values are configurable. *(Revised 2026-12-02 by the owner; previously the original deadline only.)* |
-| C-13 | Lecture playback is sequential, at 1× speed, with no participant pause, seek, skip, or speed controls. |
+| C-13 | Lecture playback is sequential, at 1× speed, with no participant pause, seek, skip, or speed controls. **Clarified 2026-12-06:** an unintended pause, seek or speed change (media keys, headphones removed, arrow keys) is reverted at once without a warning or invalidation; the attempt is invalidated only if the revert fails. Only an administrator testing in the dev-mode developer perspective may control playback. |
 | C-14 | Post-study is available only after all assigned videos have been watched in a valid attempt. |
 | C-15 | Streaming downloads video progressively from cloud storage. The local package is an alternative that downloads all required videos once into the browser's own storage and plays them from there through the website. *(Revised 2026-12-02 by the owner; previously a ZIP file downloaded to disk and imported.)* |
 | C-16 | The local package is also available when Internet service is good; it is not restricted to failed speed checks. |
 | C-17 | Participation is not restricted to people aged 18 or older. Draft the forms and consent for review. |
 | C-18 | Initial admin features: invite email addresses, manage combinations, monitor assigned/in-progress/completed participants, inspect answers and telemetry, and export CSV/JSON. |
+| C-20 | **Questionnaires (2026-12-06):** every pre-study and post-study question is required and has no preselected answer; text answers must contain real content (no "none" shortcut); rating scales are shown as radio rows. These changes are versioned as `pre-v2` and `post-v2`. |
 | C-19 | Multiple independent studies, rewards/QR, payment recording, thank-you emails, and advanced playlist editing can be delivered later. |
 
 ## 3. Scope and terminology
