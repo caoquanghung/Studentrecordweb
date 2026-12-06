@@ -8,7 +8,7 @@ import type {
   StudyStatus,
   TelemetryEvent,
 } from '@/types/study';
-import { getStudyConfig } from '@/lib/study/config';
+import { devPolicyFields, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { leastAssignedSelector } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
@@ -204,6 +204,7 @@ function demoPolicy(): NonNullable<StudyStatus['policy']> {
     readinessTimeoutSeconds: config.readinessTimeoutSeconds,
     streamBitrateMargin: config.streamBitrateMargin,
     minimumStreamMbps: config.minimumStreamMbps,
+    ...devPolicyFields(config),
   };
 }
 

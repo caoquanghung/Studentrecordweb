@@ -132,6 +132,12 @@ export interface StudyStatus {
     readinessTimeoutSeconds: number;
     streamBitrateMargin: number;
     minimumStreamMbps: number;
+    /** Present only when the server runs in developer debug mode (STUDENTWEB_DEV_MODE). */
+    devMode?: true;
+    /** Dev mode only: completion requires this share of the playlist duration in wall time. */
+    minimumPlaybackRatio?: number;
+    /** Dev mode only: largest checkpoint jump that still counts as contiguous viewing. */
+    maxCoverageGapSeconds?: number;
   };
 }
 

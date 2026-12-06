@@ -7,6 +7,7 @@ import { Icon } from '@/components/ui/Icon';
 import { StudyApiError, studyClient } from '@/lib/study/client';
 import { useFormTiming } from '@/lib/study/form-timing';
 import { checkStreamingReadiness } from '@/lib/study/readiness-client';
+import { DEV_CONSENT_NAME, DEV_PRE_STUDY_ANSWERS, devTiming } from '@/lib/study/dev-mode';
 import {
   hasPreparedPackage,
   prepareLocalPackage,
@@ -334,7 +335,27 @@ export function StudyFlow() {
   if (!status.invited) return <ParticipantShell currentStep="introduction" mode={mode}><StudyPanel eyebrow="Quyền truy cập" title="Tài khoản này chưa được mời" description="Bạn cần lời mời qua email hoặc link tham gia từ nhóm nghiên cứu. Nếu bạn có link tham gia, hãy mở lại đúng link đó; nếu được mời qua email, hãy đăng nhập bằng đúng email trong thư mời."><div className={participantStyles.actions}><Link className={participantStyles.secondary} href="/sign-in">Đổi tài khoản</Link></div></StudyPanel></ParticipantShell>;
   if (status.completed) return <ParticipantShell currentStep="preparation" mode={mode}><StudyPanel eyebrow="Đã hoàn tất" title="Cảm ơn bạn đã tham gia" description="Câu trả lời và dữ liệu study bắt buộc đã được lưu thành công."><div className={`${participantStyles.notice} ${participantStyles.success}`}><Icon name="check" /><span>Bạn có thể đóng trang này.</span></div></StudyPanel></ParticipantShell>;
   async function perform(action: () => Promise<StudyStatus>, after?: (next: StudyStatus) => void) { setBusy(true); setError(''); try { const next = await action(); setStatus(next); after?.(next); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Không thể hoàn tất yêu cầu.'); } finally { setBusy(false); } }
+  /** Dev mode: submit sample consent and pre-study answers through the normal APIs, then reserve. */
+  async function devSkipToPreparation(current: StudyStatus) {
+    setBusy(true);
+    setError('');
+    try {
+      let next = current;
+      if (!next.consented) {
+        next = await studyClient.consent({ name: DEV_CONSENT_NAME, consentVersion: 'draft-v1', confirmations: [1,2,3,4], timing: devTiming() });
+      }
+      if (!next.preStudySubmitted) next = await studyClient.preStudy({ ...DEV_PRE_STUDY_ANSWERS }, devTiming());
+      if (!next.assignment || next.assignment.status === 'released') next = await studyClient.assignment();
+      setStatus(next);
+      setStep(initialStep(next));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Không thể hoàn tất yêu cầu.');
+    } finally {
+      setBusy(false);
+    }
+  }
   return <ParticipantShell currentStep={step} mode={mode}>{error && <div className={`${participantStyles.notice} ${participantStyles.error}`}><Icon name="warning" /><span>{error}</span></div>}
+    {status.policy?.devMode && step !== 'preparation' && <div className={participantStyles.notice} data-testid="dev-quick-start"><Icon name="warning" /><div><strong>Dev mode</strong>Điền mẫu consent và pre-study (đánh dấu devAutofill), rồi nhận playlist.<div className={participantStyles.actions}><button className={participantStyles.secondary} type="button" data-testid="dev-skip-to-preparation" disabled={busy} onClick={() => void devSkipToPreparation(status)}>Dev: bỏ qua tới bước chuẩn bị</button></div></div></div>}
     {step === 'introduction' && <Introduction next={() => setStep('consent')} />}
     {step === 'consent' && <Consent submitting={busy} back={() => setStep('introduction')} onSubmit={(name, timing) => void perform(() => studyClient.consent({ name, consentVersion: 'draft-v1', confirmations: [1,2,3,4], timing }), () => setStep('pre-study'))} />}
     {step === 'pre-study' && <PreStudy submitting={busy} onSubmit={(answers, timing) => void perform(() => studyClient.preStudy(answers, timing), () => setStep('assignment'))} />}

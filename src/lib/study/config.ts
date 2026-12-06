@@ -23,6 +23,51 @@ export interface StudyConfig {
   minimumPlaybackRatio: number;
   assignmentMode: 'development-stub' | 'configured';
   demoMode: boolean;
+  /** Developer debug mode: autofill shortcuts and per-rule violation bypass (see devModeEnabled). */
+  devMode: boolean;
+}
+
+/** Host part of a PostgreSQL connection string, or null when it cannot be read. */
+export function databaseHost(connectionString: string) {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^:/?#]+)/i.exec(connectionString.trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * STUDENTWEB_DEV_MODE=true turns on the developer debug mode. It fails closed:
+ * - never in a production build or a Vercel Production deployment;
+ * - with a database, STUDENTWEB_DEV_DATABASE_HOST must repeat the DATABASE_URL host, as an
+ *   explicit statement that the connection is an isolated development branch. Pointing at the
+ *   study database by accident therefore refuses to start instead of mixing in test data.
+ */
+function devModeEnabled() {
+  if (process.env.STUDENTWEB_DEV_MODE !== 'true') return false;
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production') {
+    throw new Error('STUDENTWEB_DEV_MODE must not be enabled in production.');
+  }
+  const databaseUrl = process.env.DATABASE_URL;
+  if (databaseUrl) {
+    const host = databaseHost(databaseUrl);
+    const confirmed = process.env.STUDENTWEB_DEV_DATABASE_HOST?.trim().toLowerCase();
+    if (!host || confirmed !== host) {
+      throw new Error('STUDENTWEB_DEV_MODE with a database requires STUDENTWEB_DEV_DATABASE_HOST set to the DATABASE_URL host of an isolated development branch.');
+    }
+  }
+  return true;
+}
+
+/** Extra policy fields the browser receives only in dev mode (debug panel hints). */
+export function devPolicyFields(config: StudyConfig): {
+  devMode?: true;
+  minimumPlaybackRatio?: number;
+  maxCoverageGapSeconds?: number;
+} {
+  if (!config.devMode) return {};
+  return {
+    devMode: true as const,
+    minimumPlaybackRatio: config.minimumPlaybackRatio,
+    maxCoverageGapSeconds: config.maxCoverageGapSeconds,
+  };
 }
 
 function positiveInteger(name: string, fallback: number) {
@@ -98,6 +143,7 @@ export function getStudyConfig(): StudyConfig {
     minimumPlaybackRatio,
     assignmentMode,
     demoMode,
+    devMode: devModeEnabled(),
   };
 }
 

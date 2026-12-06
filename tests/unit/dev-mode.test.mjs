@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+
+function transpile(path) {
+  return ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+}
+
+function load(path, context = {}, dependencies = {}) {
+  const exported = { exports: {} };
+  vm.runInNewContext(transpile(path), {
+    module: exported,
+    exports: exported.exports,
+    URLSearchParams,
+    Error,
+    Number,
+    Set,
+    Math,
+    TextEncoder,
+    Date,
+    ...context,
+    require(name) {
+      if (name in dependencies) return dependencies[name];
+      throw new Error(`Unexpected dependency: ${name}`);
+    },
+  });
+  return exported.exports;
+}
+
+const loadConfig = (environment) => load('../../src/lib/study/config.ts', { process: { env: environment } }, { 'server-only': {} });
+
+const devHost = 'ep-dev-branch-123.ap-southeast-1.aws.neon.tech';
+const devUrl = `postgresql://user:secret@${devHost}/neondb?sslmode=require`;
+
+test('dev mode is off unless explicitly enabled', () => {
+  const config = loadConfig({ NODE_ENV: 'development' }).getStudyConfig();
+  assert.equal(config.devMode, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(loadConfig({ NODE_ENV: 'development' }).devPolicyFields(config))), {});
+});
+
+test('dev mode fails closed in production builds and Vercel Production', () => {
+  for (const environment of [
+    { NODE_ENV: 'production', STUDY_ASSIGNMENT_MODE: 'configured', STUDENTWEB_DEV_MODE: 'true' },
+    { NODE_ENV: 'development', VERCEL_ENV: 'production', STUDENTWEB_DEV_MODE: 'true' },
+  ]) {
+    assert.throws(() => loadConfig(environment).getStudyConfig(), /must not be enabled in production/);
+  }
+});
+
+test('dev mode with a database requires the isolated branch host to be confirmed', () => {
+  const base = { NODE_ENV: 'development', STUDENTWEB_DEV_MODE: 'true', DATABASE_URL: devUrl };
+  assert.throws(() => loadConfig(base).getStudyConfig(), /STUDENTWEB_DEV_DATABASE_HOST/);
+  assert.throws(
+    () => loadConfig({ ...base, STUDENTWEB_DEV_DATABASE_HOST: 'ep-production.neon.tech' }).getStudyConfig(),
+    /STUDENTWEB_DEV_DATABASE_HOST/,
+  );
+  const configModule = loadConfig({ ...base, STUDENTWEB_DEV_DATABASE_HOST: devHost.toUpperCase() });
+  const config = configModule.getStudyConfig();
+  assert.equal(config.devMode, true);
+  const fields = configModule.devPolicyFields(config);
+  assert.equal(fields.devMode, true);
+  assert.equal(fields.minimumPlaybackRatio, config.minimumPlaybackRatio);
+});
+
+test('dev mode without a database (demo store) needs no host confirmation', () => {
+  assert.equal(loadConfig({ NODE_ENV: 'development', STUDENTWEB_DEV_MODE: 'true' }).getStudyConfig().devMode, true);
+});
+
+test('reads the host of common connection strings', () => {
+  const { databaseHost } = loadConfig({});
+  assert.equal(databaseHost(devUrl), devHost);
+  assert.equal(databaseHost('postgres://localhost:5432/db'), 'localhost');
+  assert.equal(databaseHost('not a url'), null);
+});
+
+const devMode = load('../../src/lib/study/dev-mode.ts');
+
+test('parses bypass lists and ignores unknown rules', () => {
+  assert.equal(devMode.parseDevBypass(null), null);
+  assert.equal(devMode.parseDevBypass('all').size, devMode.DEV_RULES.length);
+  assert.equal(devMode.parseDevBypass('none').size, 0);
+  assert.deepEqual([...devMode.parseDevBypass('window-blurred, bogus,page-hidden')], ['window-blurred', 'page-hidden']);
+});
+
+test('server-safe rate respects both the playback ratio and the coverage gap', () => {
+  assert.equal(devMode.maxServerSafeRate(0.9, 5), 1 / 0.9);
+  assert.equal(devMode.maxServerSafeRate(0.05, 5), 20);
+  assert.equal(devMode.maxServerSafeRate(0.01, 2), 8);
+  assert.equal(devMode.maxServerSafeRate(undefined, undefined), 1);
+});
+
+class StudyError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const validation = load('../../src/lib/study/validation.ts', {}, {
+  '@/lib/study/errors': {
+    StudyError,
+    requireObject: (value) => value,
+    requireUuid: (value) => value,
+  },
+  '@/lib/study/invitation-links': { isWellFormedInvitationToken: () => true },
+  '@/lib/study/counterbalance': { MIN_DESIGN_VIDEOS: 2, MAX_DESIGN_VIDEOS: 5, MAX_EXPECTED_PARTICIPANTS: 100_000 },
+  '@/lib/study/media-source': { isDriveFileId: () => true },
+});
+
+test('sample answers pass the server form validation', () => {
+  assert.equal(validation.preStudyAnswers({ ...devMode.DEV_PRE_STUDY_ANSWERS }).age, 21);
+  assert.equal(validation.postStudyAnswers({ ...devMode.DEV_POST_STUDY_ANSWERS }).pace, 'about-right');
+  assert.equal(devMode.devTiming({ openedAtMs: 1 }).devAutofill, true);
+});
+
+test('seek to end leaves the last second to play and never seeks backwards', () => {
+  assert.equal(devMode.devSeekEndTarget(10, 600), 599);
+  assert.equal(devMode.devSeekEndTarget(599.5, 600), null);
+  assert.equal(devMode.devSeekEndTarget(0, 0.5), null);
+  assert.equal(devMode.devSeekEndTarget(0, Number.NaN), null);
+});
+
+test('a skip passes coverage only within the configured gap', () => {
+  assert.equal(devMode.seekPassesCoverage(0, 4, 5), true);
+  assert.equal(devMode.seekPassesCoverage(10, 599, 5), false);
+  assert.equal(devMode.seekPassesCoverage(10, 599, 100000), true);
+  assert.equal(devMode.seekPassesCoverage(0, 6), false);
+});

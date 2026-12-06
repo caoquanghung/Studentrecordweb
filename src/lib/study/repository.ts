@@ -3,7 +3,7 @@ import 'server-only';
 import { clerkClient } from '@clerk/nextjs/server';
 import { getDb } from '@/lib/db';
 import type { AuthContext, SessionContext } from '@/lib/auth';
-import { getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
+import { devPolicyFields, getDriveApiKey, getDriveMediaFolderId, getStudyConfig } from '@/lib/study/config';
 import { StudyError } from '@/lib/study/errors';
 import { selectorForMode, type CombinationSnapshot } from '@/lib/study/assignment-selector';
 import { verifyViewingCoverage } from '@/lib/study/viewing-coverage';
@@ -192,6 +192,7 @@ export async function getStatus(context: AuthContext): Promise<StudyStatus> {
     readinessTimeoutSeconds: runtimeConfig.readinessTimeoutSeconds,
     streamBitrateMargin: runtimeConfig.streamBitrateMargin,
     minimumStreamMbps: runtimeConfig.minimumStreamMbps,
+    ...devPolicyFields(runtimeConfig),
   };
   const participants = await sql`SELECT p.* FROM participants p WHERE p.user_id = ${context.userId} LIMIT 1;`;
   const participant = participants[0];
@@ -420,6 +421,8 @@ export async function startAttempt(context: AuthContext, sourceMode: SourceMode)
     retryGraceLimit: config.retryGraceLimit,
     reservationDurationSeconds: config.reservationDurationSeconds,
     minimumPlaybackRatio: config.minimumPlaybackRatio,
+    // Marks attempts made in developer debug mode so they can be told apart later.
+    ...(config.devMode ? { devMode: true } : {}),
   };
   const rows = await sql`SELECT start_study_attempt(${pid}::uuid, ${status.assignment.id}::uuid,
     ${sourceMode}, ${config.connectionTimeoutSeconds}, ${JSON.stringify(policySnapshot)}::jsonb) AS result;`;

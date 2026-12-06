@@ -216,6 +216,7 @@ Set by environment variable. Defaults are in [config.ts](../src/lib/study/config
 | `NEXT_PUBLIC_STUDY_MAX_LOCAL_PACKAGE_BYTES` | 4 GiB | BR-6.4 |
 | `GOOGLE_DRIVE_API_KEY` | unset (required once any `gdrive` video is used) | BR-6.9 |
 | `GOOGLE_DRIVE_MEDIA_FOLDER_ID` | unset (required for the design generator) | BR-15.8 |
+| `STUDENTWEB_DEV_MODE` / `STUDENTWEB_DEV_DATABASE_HOST` | unset (refused in production) | Developer debug mode, not a study rule: see [dev-mode.md](dev-mode.md). It can bypass the client triggers of BR-8.2/BR-8.3 and autofill forms; server rules are unchanged. |
 
 Thresholds other than the 30-minute reservation still need calibration with real study media.
 

@@ -2,7 +2,7 @@
 
 This file is the persistent memory for agents working on **Student Web**. It records the current phase, decisions, environment state, known gotchas, and next steps. The spec-versus-code matrix lives in [document/implementation-status.md](document/implementation-status.md). Keep this file short and link to that matrix rather than copying it.
 
-Last updated: 2026-12-02 (local package and media contract v2 on branch `feat/local-package-download`).
+Last updated: 2026-12-06 (developer debug mode on branch `feat/dev-mode`, not merged).
 
 ---
 
@@ -71,6 +71,7 @@ The v0.1 use-case specification contradicts v1.2 in the following ways. Do not r
 - [x] Unit tests (9 files, 36 tests, passing 2026-12-01) and 2 demo-mode E2E tests (last recorded run).
 - [x] Assignment selector interface and the owner's `least-assigned-v1` algorithm (deployed 2026-12-02).
 - [ ] Post-study draft autosave and reuse after a retry.
+- [x] Developer debug mode ([document/dev-mode.md](document/dev-mode.md)): per-rule bypass of client invalidation triggers, debug panel, form autofill for agents (branch `feat/dev-mode`, 2026-12-06). Server checks unchanged.
 - [x] Local package: worker download into OPFS with resume and per-chunk verification, restore after reload, cleanup (branch `feat/local-package-download`, not merged; migration 0004 not applied to production).
 - [ ] Consent Decline action; assent and guardian flow (awaiting owner R-05).
 - [ ] Questionnaire fields aligned with Appendices B/C.
@@ -100,6 +101,7 @@ Full detail: [document/implementation-status.md](document/implementation-status.
 - **Retry grace (2026-12-02):** migration `0003_retry_grace.sql` is applied to production (dry run in a rolled-back transaction first, no Neon-branch test); it was generated from the 0001 function bodies, so any later change to those three functions must start from 0003, not 0001.
 - **Any database the app runs against needs migration 0002:** the code queries `invitations.source` and `invitation_links` (production already has it; a new Neon branch inherits it from `main`). Clerk sign-up must be public, or link users cannot create accounts.
 - **Demo status for uninvited users** returns `invited: false` (like production) instead of throwing; the join and not-invited screens depend on it.
+- **Dev mode guard (2026-12-06):** `STUDENTWEB_DEV_MODE=true` throws in production builds and Vercel Production, and with any `DATABASE_URL` unless `STUDENTWEB_DEV_DATABASE_HOST` repeats its host. The owner's shell exports `DATABASE_URL`, which overrides `.env.local`; unset it (`env -u DATABASE_URL`) for demo-mode runs. Demo mode invites only `student.demo@example.com`, so header-injected emails see the not-invited screen.
 - **Preview deployments:** they have no database connection by design. Do not point database race tests at the production-connected database.
 
 ## 7. Immediate Next Steps
